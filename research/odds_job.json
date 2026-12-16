@@ -1,6 +1,6 @@
 {
-  "first_day": "2026-12-12",
-  "last_day": "2026-12-12",
+  "first_day": "2026-11-28",
+  "last_day": "2026-12-11",
   "markets": [
     "player_shots_on_goal",
     "player_points",
@@ -13,5 +13,5 @@
   ],
   "minutes_before_start": 60,
   "max_games": null,
-  "credit_budget": 1000
+  "credit_budget": 8000
 }
