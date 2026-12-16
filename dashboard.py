@@ -37,7 +37,7 @@ BASE_URL = "https://cash.api.prophetx.co/partner"
 ODDS_BASE = "https://api.the-odds-api.com/v4"
 NHL_WEB = "https://api-web.nhle.com/v1"
 NHL_STATS = "https://api.nhle.com/stats/rest/en"
-APP_VERSION = "v0.5"
+APP_VERSION = "v0.5.1"
 MST = ZoneInfo("America/Denver")
 EASTERN = ZoneInfo("America/New_York")
 
@@ -1823,7 +1823,7 @@ def _chart_theme():
         except Exception:
             pass
     return {
-        "brand": "#2fbf5a" if dark else "#0f9d3a",       # shell green
+        "brand": "#ff9a2e" if dark else "#e8730a",       # flame orange
         "good": "#0aac23", "bad": "#eb6263" if dark else "#dc3c3d",
         "line": "#338ced" if dark else "#257de0",
         "muted": "#9c9c9c" if dark else "#666666",
@@ -2098,15 +2098,15 @@ def render_performance(data, key, now_mst, *, breakeven_pct=None, cat_col=None, 
         )
 
 # ================================ UI Layout ================================
-TURTLE_GREEN = "#48C858"   # sampled from the logo; also set as the theme colour in .streamlit/config.toml
-# Far-right "order" marker in the admin Singles table: a green tile with a white X.
+TURTLE_GREEN = "#FF850A"   # the app's accent: the orange of the logo's flame; also set as the theme colour in .streamlit/config.toml
+# Far-right "order" marker in the admin Singles table: an orange tile with a white X.
 ORDER_ICON = "data:image/svg+xml;base64," + base64.b64encode((
     "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'><rect x='3' y='3' width='42' height='42' rx='11' fill='" + TURTLE_GREEN + "'/>"
     "<path d='M15 15L33 33M33 15L15 33' stroke='#fff' stroke-width='6.5' stroke-linecap='round'/></svg>").encode()).decode()
-# "Post a limit order" marker: an outlined tile, so it reads as a different action from the solid green X.
+# "Post a limit order" marker: an outlined tile, so it reads as a different action from the solid orange X.
 LIMIT_ICON = "data:image/svg+xml;base64," + base64.b64encode((
     "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'><rect x='4' y='4' width='40' height='40' rx='11' fill='#ffffff' stroke='" + TURTLE_GREEN + "' stroke-width='4'/>"
-    "<text x='24' y='30' font-family='Arial,Helvetica,sans-serif' font-size='15' font-weight='700' text-anchor='middle' fill='#1a7d34'>LMT</text></svg>").encode()).decode()
+    "<text x='24' y='30' font-family='Arial,Helvetica,sans-serif' font-size='15' font-weight='700' text-anchor='middle' fill='#b35400'>LMT</text></svg>").encode()).decode()
 HEADER_REM = 6.5   # height of the pinned title + stats block on wide screens
 st.markdown("""
 <style>
@@ -2130,8 +2130,8 @@ st.markdown("""
   .tm-orderbar {border: 2px solid __GREEN__; border-radius: 10px; padding: 8px 12px; font-size: 0.95rem; line-height: 1.5;}
   .tm-orderbar.tm-idle {border-style: dashed; opacity: 0.75;}
   .tm-x {display:inline-block; background: __GREEN__; color:#fff; font-weight:800; border-radius:6px; padding:0 7px; margin-right:4px;}
-  /* green buttons get dark text so they stay readable */
-  button[kind="primary"], button[data-testid="stBaseButton-primary"] {color: #06260e !important; font-weight: 700 !important;}
+  /* orange buttons get dark text so they stay readable */
+  button[kind="primary"], button[data-testid="stBaseButton-primary"] {color: #2b1400 !important; font-weight: 700 !important;}
   /* phones and narrow windows: nothing is pinned, the page just scrolls */
   @media (max-width: 899px) { div:has(> .st-key-tm_header) {position: static;} }
   /* wide screens: the header is one fixed-height block, so the tab bar can pin right under it */
@@ -2153,7 +2153,7 @@ with header_box:
         st.markdown(
             "<div class='tm-title'>"
             + (f"<img src='data:image/png;base64,{LOGO_B64}' alt=''>" if LOGO_B64 else "🐢 ")
-            + f"<span>{APP_TITLE}</span><small>{APP_VERSION}</small></div>",
+            + "<span>" + APP_TITLE.replace("NHL", f"<span style='color:{TURTLE_GREEN}'>NHL</span>", 1) + f"</span><small>{APP_VERSION}</small></div>",
             unsafe_allow_html=True,
         )
     with h_refresh:
@@ -2442,7 +2442,7 @@ with tab_singles:
             )
             sync_ticks(keys, edited["✅"])
         else:
-            # Admin: clicking a ProphetX pick's green ✕ (far-right column) sends that order at once, no
+            # Admin: clicking a ProphetX pick's orange ✕ (far-right column) sends that order at once, no
             # confirmation. Clicking any other cell only selects the pick so it can be marked.
             order_col = f"Order ${int(stake)}"
             limit_col = "Limit order"
@@ -2481,9 +2481,9 @@ with tab_singles:
             with sub_singles:
                 st.markdown(
                     "<div class='tm-orderbar'><span class='tm-x'>✕</span> "
-                    + (f"🧪 <b>Dry Run is on.</b> Clicking a green ✕ or an outlined LMT tile only tests a ${stake:,.0f} ProphetX order. No money moves."
+                    + (f"🧪 <b>Dry Run is on.</b> Clicking an orange ✕ or an outlined LMT tile only tests a ${stake:,.0f} ProphetX order. No money moves."
                        if dry else
-                       f"⚠️ <b>Live.</b> One click, no confirmation. Green <b>✕</b> = take the ProphetX price shown now, for a real <b>${stake:,.0f}</b>. "
+                       f"⚠️ <b>Live.</b> One click, no confirmation. Orange <b>✕</b> = take the ProphetX price shown now, for a real <b>${stake:,.0f}</b>. "
                        f"Outlined LMT tile = post a ${stake:,.0f} limit order {limit_margin():g} points better than fair that waits for someone to take it.")
                     + " Sportsbook picks have no buttons: they are placed by hand.</div>", unsafe_allow_html=True)
 
