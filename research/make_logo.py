@@ -54,17 +54,33 @@ def quad(ctx, p0, ctrl, p2):
                  p2[0] + 2 / 3 * (ctrl[0] - p2[0]), p2[1] + 2 / 3 * (ctrl[1] - p2[1]), p2[0], p2[1])
 
 
-# A single flame rising off the puck and leaning back (to the right), as the turtle heads left.
+# A single flame that rises off the puck and sweeps up and back to the right, with a ripple of
+# small licks down each side. Drawn by hand as curves: (control, control, end point) for each stretch.
 ORIGIN = (640, 540)
+FLAME_START = (300, 500)
+FLAME = [
+    # upper edge, heading up and to the right
+    ((225, 385), (295, 265), (405, 200)),     # swell up to the first lick
+    ((400, 268), (452, 300), (522, 288)),     # dip
+    ((566, 232), (604, 150), (722, 92)),      # swell to the second lick
+    ((704, 150), (746, 182), (806, 164)),     # dip
+    ((868, 140), (934, 92), (1004, 44)),      # long tip sweeping away to the right
+    # lower edge, coming back
+    ((962, 132), (904, 192), (852, 262)),     # hollow under the tip
+    ((902, 252), (950, 240), (992, 214)),     # a lick
+    ((952, 300), (902, 342), (872, 402)),     # dip
+    ((922, 400), (962, 408), (1002, 396)),    # a second lick
+    ((972, 480), (952, 540), (930, 612)),     # back down to the puck
+]
 
 
 def flame_path(scale):
-    def sc(x, y):
-        return (ORIGIN[0] + (x - ORIGIN[0]) * scale, ORIGIN[1] + (y - ORIGIN[1]) * scale)
-    c.move_to(*sc(300, 500))
-    c.curve_to(*sc(205, 255), *sc(560, 330), *sc(690, 35))        # full left edge sweeping up to one tip
-    c.curve_to(*sc(700, 230), *sc(1010, 330), *sc(940, 600))      # hollow right edge back down
-    c.line_to(*sc(600, 640))
+    def sc(pt):
+        return (ORIGIN[0] + (pt[0] - ORIGIN[0]) * scale, ORIGIN[1] + (pt[1] - ORIGIN[1]) * scale)
+    c.move_to(*sc(FLAME_START))
+    for c1, c2, end in FLAME:
+        c.curve_to(*sc(c1), *sc(c2), *sc(end))
+    c.line_to(*sc((600, 640)))
     c.close_path()
 
 
