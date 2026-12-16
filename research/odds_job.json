@@ -1,17 +1,15 @@
 {
-  "first_day": "2026-11-28",
-  "last_day": "2026-12-11",
+  "first_day": "2026-12-13",
+  "last_day": "2026-12-13",
   "markets": [
     "player_shots_on_goal",
-    "player_points",
-    "player_assists",
-    "player_total_saves"
+    "player_shots_on_goal_alternate"
   ],
   "regions": [
     "us",
     "us_ex"
   ],
   "minutes_before_start": 60,
-  "max_games": null,
-  "credit_budget": 8000
+  "max_games": 3,
+  "credit_budget": 130
 }
