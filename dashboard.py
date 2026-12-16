@@ -37,7 +37,7 @@ BASE_URL = "https://cash.api.prophetx.co/partner"
 ODDS_BASE = "https://api.the-odds-api.com/v4"
 NHL_WEB = "https://api-web.nhle.com/v1"
 NHL_STATS = "https://api.nhle.com/stats/rest/en"
-APP_VERSION = "v0.3"
+APP_VERSION = "v0.4"
 MST = ZoneInfo("America/Denver")
 EASTERN = ZoneInfo("America/New_York")
 
@@ -60,6 +60,14 @@ ODDS_MARKETS = [v[1] for v in STATS.values()] + list(YES_ONLY_ODDS)
 # The sportsbooks shown as places to bet (The Odds API key: name on screen). All four are in its "us" region.
 BRO_BOOKS = {"fanduel": "FanDuel", "draftkings": "DraftKings", "betmgm": "BetMGM", "williamhill_us": "Caesars"}
 PX = "ProphetX"
+# Where the fair chance comes from. Novig is a low-margin exchange; in a test on 111 games (28 Nov - 12 Dec 2026)
+# its two-sided price was a more accurate fair chance than the middle of the sportsbooks, and sportsbook prices
+# that beat it won more often than it said. So Novig is used whenever it shows both sides; the sportsbooks'
+# middle value is the fallback. The Odds API counts every 10 named books as one region, so this list costs the
+# same as before.
+SHARP_BOOK = "novig"
+SHARP_MAX_HOLD = 1.10      # ignore the exchange when its two sides add to more than 110% (a thin, stale quote)
+ODDS_BOOKS = ["fanduel", "draftkings", "betmgm", "williamhill_us", "fanatics", "bovada", "betonlineag", "betrivers", "espnbet", "novig"]
 
 # ----------------------------- Pricing constants -----------------------------
 # ProphetX straight-trade fees, schedule v1.1 (9 Dec 2026): charged on every fill, win or lose,
@@ -182,19 +190,26 @@ def win_units(price, kind):
     return round(net_decimal(price, kind) - 1.0, 3)
 
 def fair_over_prob(line_books, exclude=None):
-    """The sportsbooks' combined view of the chance the Over wins at one line: each book's two
-    prices with its margin taken out, then the middle value across books. `exclude` leaves one
-    book out, so a book is never judged against its own price. Returns (chance, books used)."""
-    probs = []
+    """The fair chance the Over wins at one line. Each source's two prices have the margin taken out.
+    If the Novig exchange shows both sides, its number is used; otherwise the middle value across the
+    sportsbooks. `exclude` leaves one book out, so a book is never judged against its own price.
+    Returns (chance, sources with both sides priced, "Novig" or "books")."""
+    probs, sharp = [], None
     for book, pr in line_books.items():
         if book == exclude or "Over" not in pr or "Under" not in pr:
             continue
         io, iu = implied_prob(pr["Over"]), implied_prob(pr["Under"])
+        if book == SHARP_BOOK:
+            if 1.0 <= io + iu <= SHARP_MAX_HOLD:
+                sharp = io / (io + iu)
+            continue
         if BOOK_HOLD_RANGE[0] <= io + iu <= BOOK_HOLD_RANGE[1]:
             probs.append(io / (io + iu))
+    if sharp is not None:
+        return sharp, len(probs) + 1, "Novig"
     if not probs:
-        return None, 0
-    return statistics.median(probs), len(probs)
+        return None, 0, ""
+    return statistics.median(probs), len(probs), "books"
 
 def limit_price_for(fair_side, margin_pts):
     """American price to post so that, once the maker fee is paid, the bet still has
@@ -476,13 +491,13 @@ def fetch_book_props(notes):
     key = get_secret("ODDS_API_KEY")
     if not key:
         notes.append("No ODDS_API_KEY in the app's secrets, so there are no sportsbook lines and no picks.")
-        return {}, {}, None
+        return {}, {}, (None, 0)
     now = datetime.now(timezone.utc)
     r = requests.get(f"{ODDS_BASE}/sports/icehockey_nhl/events", params={"apiKey": key, "dateFormat": "iso"}, timeout=15)
     if r.status_code != 200:
         notes.append(f"The Odds API game list returned {r.status_code}; no sportsbook lines this time.")
-        return {}, {}, r.headers.get("x-requests-remaining")
-    book_games, props, left, failed = {}, {}, r.headers.get("x-requests-remaining"), 0
+        return {}, {}, (r.headers.get("x-requests-remaining"), 0)
+    book_games, props, left, failed, used = {}, {}, r.headers.get("x-requests-remaining"), 0, 0
     for e in r.json() or []:
         start = parse_tipoff(e.get("commence_time"))
         if start is None or start <= now.astimezone(MST) or start > now.astimezone(MST) + timedelta(hours=HORIZON_HOURS):
@@ -496,12 +511,16 @@ def fetch_book_props(notes):
         try:
             ro = requests.get(
                 f"{ODDS_BASE}/sports/icehockey_nhl/events/{e['id']}/odds",
-                params={"apiKey": key, "regions": "us", "markets": ",".join(ODDS_MARKETS),
+                params={"apiKey": key, "bookmakers": ",".join(ODDS_BOOKS), "markets": ",".join(ODDS_MARKETS),
                         "oddsFormat": "american", "includeLinks": "true"}, timeout=20)
         except Exception:
             failed += 1
             continue
         left = ro.headers.get("x-requests-remaining", left)
+        try:
+            used += int(float(ro.headers.get("x-requests-last") or 0))
+        except (TypeError, ValueError):
+            pass
         if ro.status_code != 200:
             failed += 1
             continue
@@ -537,7 +556,7 @@ def fetch_book_props(notes):
                         slot[side + "_link"] = link
     if failed:
         notes.append(f"Sportsbook lines failed to load for {failed} game(s). Refresh to retry.")
-    return book_games, props, left
+    return book_games, props, (left, used)
 
 # -------------------------------- NHL stats --------------------------------
 def nhl_get(url, params=None):
@@ -648,7 +667,10 @@ SAVES_MODEL = {"home": -0.0297, "b2b": 0.0300, "opp_b2b": -0.0257, "own_sa": 0.8
 MODEL_MIN_GAMES = 10       # games this season before the model will price a skater
 MODEL_SHRINK_MIN = 150.0   # minutes of "average player at his position" mixed into his rate
 TOI_HALFLIFE = 4.0         # projected ice time leans on the last few games
-MODEL_WEIGHT = 0.30        # how far the win chance moves from the sportsbooks' fair chance toward the model's
+# How far the win chance moves from the fair chance toward the model's. Set from the price test: against real
+# closing-hour prices the model added a little for shots and assists and nothing for points or saves.
+# Goals have not been tested against prices yet, so the model is shown in the notes but given no weight.
+MODEL_WEIGHT = {"Shots on goal": 0.20, "Assists": 0.20, "Points": 0.0, "Saves": 0.0, "Goals": 0.0}
 MODEL_CAP = 5.0            # ...and never by more than this many points
 
 def _p_over(mu, line, alpha):
@@ -776,7 +798,7 @@ def fetch_slate():
     re-hit the feeds; they only re-filter this snapshot. Returns (games, candidates, meta)."""
     notes = []
     px_games, px_props = fetch_px_props(notes)
-    book_games, book_props, credits_left = fetch_book_props(notes)
+    book_games, book_props, (credits_left, credits_used) = fetch_book_props(notes)
 
     games = {g["gkey"]: dict(g) for g in book_games.values()}
     for g in px_games:
@@ -806,21 +828,21 @@ def fetch_slate():
             continue
         pxe = px_for.get((gkey, pkey, stat))
         for line, lb in bp["lines"].items():
-            fair_all, n_all = fair_over_prob(lb)
+            fair_all, n_all, src_all = fair_over_prob(lb)
             offers = []
             if pxe and fair_all is not None and line in pxe["lines"]:
                 for side, sel in pxe["lines"][line].items():
-                    offers.append(("px", PX, "px", side, sel["price"], sel["liq"], sel["strike_id"], "", fair_all, n_all, pxe["eid"]))
+                    offers.append(("px", PX, "px", side, sel["price"], sel["liq"], sel["strike_id"], "", fair_all, n_all, pxe["eid"], src_all))
             for bkey, title in BRO_BOOKS.items():
                 if bkey not in lb:
                     continue
-                fair_x, n_x = fair_over_prob(lb, exclude=bkey)
+                fair_x, n_x, src_x = fair_over_prob(lb, exclude=bkey)
                 if fair_x is None:
                     continue
                 for side in ("Over", "Under"):
                     if side in lb[bkey]:
-                        offers.append(("book", title, bkey, side, lb[bkey][side], None, "", lb[bkey].get(side + "_link", ""), fair_x, n_x, ""))
-            for kind, venue, vkey, side, price, liq, strike_id, link, fair_over, n_books, eid in offers:
+                        offers.append(("book", title, bkey, side, lb[bkey][side], None, "", lb[bkey].get(side + "_link", ""), fair_x, n_x, "", src_x))
+            for kind, venue, vkey, side, price, liq, strike_id, link, fair_over, n_books, eid, fair_src in offers:
                 p_imp = implied_prob(price)
                 if not (PRICE_PROB_RANGE[0] <= p_imp <= PRICE_PROB_RANGE[1]):
                     continue
@@ -829,7 +851,7 @@ def fetch_slate():
                     "Kind": kind, "Venue": venue, "VenueKey": vkey, "Market": stat, "Player": bp["player"], "PlayerKey": pkey,
                     "GameKey": gkey, "Away": g["away"], "Home": g["home"], "TipUTC": g["tip_utc"], "EventID": eid,
                     "Side": side, "Line": float(line), "Price": int(price), "StrikeID": strike_id, "Link": link,
-                    "Liquidity ($)": liq, "Books": n_books, "FairOver": fair_over, "Fair": fair_side,
+                    "Liquidity ($)": liq, "Books": n_books, "FairSrc": fair_src, "FairOver": fair_over, "Fair": fair_side,
                     "BreakEven": breakeven_prob(price, kind), "EV": ev_pct(fair_side, price, kind),
                 })
 
@@ -889,14 +911,16 @@ def fetch_slate():
         else:
             c["Model"] = model_over if c["Side"] == "Over" else 1.0 - model_over
             # Move part of the way from the sportsbooks' fair chance toward the model's, within a cap.
-            c["Nudge"] = round(_clip(MODEL_WEIGHT * (c["Model"] - c["Fair"]) * 100.0, MODEL_CAP), 2)
-            c_notes = [f"Model {c['Model'] * 100:.0f}% vs books {c['Fair'] * 100:.0f}%"] + c_notes
+            c["Nudge"] = round(_clip(MODEL_WEIGHT.get(c["Market"], 0.0) * (c["Model"] - c["Fair"]) * 100.0, MODEL_CAP), 2) + 0.0
+            c_notes = [f"Model {c['Model'] * 100:.0f}% vs fair {c['Fair'] * 100:.0f}%"] + c_notes
+        if c["FairSrc"] == "books":
+            c_notes = c_notes + ["No Novig price: fair chance is the sportsbooks' middle"]
         c["NoteList"], c["Flags"] = c_notes, flags
 
     meta = {
         "fetched_utc": datetime.now(timezone.utc).isoformat(),
         "notes": notes,
-        "credits_left": credits_left,
+        "credits_left": credits_left, "credits_used": credits_used,
         "px_games": len(px_games), "book_games": len(book_games),
         "px_props": sum(len(v) for v in px_props.values()), "px_unmatched": px_unmatched,
         "book_props": len(book_props),
@@ -908,8 +932,10 @@ def score_candidate(c, stake=0.0):
     the way toward the projection model's), marked down a little when the evidence behind it is thin."""
     win = max(0.01, min(0.99, c["Fair"] + c["Nudge"] / 100.0))
     score = win * 100.0
+    if c["FairSrc"] != "Novig":
+        score -= 3.0                      # no exchange price: the sportsbooks' middle was the less accurate guide in testing
     if c["Books"] < 3:
-        score -= 4.0                      # only one or two books behind the fair chance
+        score -= 4.0                      # only one or two sources behind the fair chance
     if "nostats" in c["Flags"]:
         score -= 2.0
     if c["Kind"] == "px" and (c["Liquidity ($)"] or 0) < 25:
@@ -952,13 +978,13 @@ def build_board(cands, f, now_mst):
             "Signal": signal, "Fair %": round(c["Fair"] * 100.0, 2), "Est. Win %": win_pct,
             "Est. EV %": round(c["EV"], 1), "Units": kelly_units(c["Fair"], c["Price"], c["Kind"]),
             "Liquidity ($)": c["Liquidity ($)"], "Books": c["Books"], "BreakEven": round(c["BreakEven"] * 100.0, 2),
-            "Nudge": c["Nudge"], "Model %": None if c["Model"] is None else round(c["Model"] * 100.0, 2), "EventID": c["EventID"], "GameKey": c["GameKey"], "TipUTC": c["TipUTC"],
+            "Nudge": c["Nudge"], "FairSrc": c["FairSrc"], "Model %": None if c["Model"] is None else round(c["Model"] * 100.0, 2), "EventID": c["EventID"], "GameKey": c["GameKey"], "TipUTC": c["TipUTC"],
             "Away": c["Away"], "Home": c["Home"], "Side": c["Side"], "Line": c["Line"],
             "PlayerKey": c["PlayerKey"], "PlayerID": c["PlayerID"], "Flagged": bool(c["Flags"]) or c["EV"] >= TOO_GOOD_EV,
         })
     cols = ["Confidence", "Tier", "Tipoff", "Market", "Game", "Player", "Team", "Recommended Play", "Venue", "Kind", "Price",
             "StrikeID", "Link", "Signal", "Fair %", "Est. Win %", "Est. EV %", "Units", "Liquidity ($)", "Books", "BreakEven",
-            "Nudge", "Model %", "EventID", "GameKey", "TipUTC", "Away", "Home", "Side", "Line", "PlayerKey", "PlayerID", "Flagged"]
+            "Nudge", "FairSrc", "Model %", "EventID", "GameKey", "TipUTC", "Away", "Home", "Side", "Line", "PlayerKey", "PlayerID", "Flagged"]
     df = pd.DataFrame(rows, columns=cols)
     if df.empty:
         return df, df.copy(), len(game_keys)
@@ -1430,12 +1456,12 @@ def px_fetch_orders(days_back=ORDER_HISTORY_DAYS):
 # --------------------------------- History ---------------------------------
 HIST_COLS = [
     "Date", "Tipoff", "Venue", "Kind", "Market", "Game", "Away", "Home", "Player", "PlayerID", "PlayerKey",
-    "Recommended Play", "Side", "Line", "Price", "Fair", "Model", "WinPct", "BreakEven", "Nudge", "Books",
+    "Recommended Play", "Side", "Line", "Price", "Fair", "FairSrc", "Model", "WinPct", "BreakEven", "Nudge", "Books",
     "Confidence", "Tier", "Edge", "Result", "Units", "Actual",
     "GameKey", "TipUTC", "Signal", "CloseFair", "CLV", "Role",
 ]
 HIST_TEXT = ("Date", "Tipoff", "Venue", "Kind", "Market", "Game", "Away", "Home", "Player", "PlayerID", "PlayerKey",
-             "Recommended Play", "Side", "Tier", "Result", "GameKey", "TipUTC", "Signal", "Role")
+             "Recommended Play", "Side", "Tier", "Result", "GameKey", "TipUTC", "Signal", "Role", "FairSrc")
 GRADED = ["Win", "Loss", "Push"]
 
 def _normalise_history(df):
@@ -1613,7 +1639,7 @@ def _apply_history_updates(hist, cands, official_df, all_df, boxes, now_mst):
                     "Game": r["Game"], "Away": r["Away"], "Home": r["Home"], "Player": r["Player"],
                     "PlayerID": str(r["PlayerID"]), "PlayerKey": r["PlayerKey"],
                     "Recommended Play": r["Recommended Play"], "Side": r["Side"], "Line": r["Line"], "Price": int(r["Price"]),
-                    "Fair": r["Fair %"], "Model": r["Model %"], "WinPct": r["Est. Win %"], "BreakEven": r["BreakEven"], "Nudge": r["Nudge"], "Books": r["Books"],
+                    "Fair": r["Fair %"], "FairSrc": r["FairSrc"], "Model": r["Model %"], "WinPct": r["Est. Win %"], "BreakEven": r["BreakEven"], "Nudge": r["Nudge"], "Books": r["Books"],
                     "Confidence": r["Confidence"], "Tier": r["Tier"], "Edge": r["Est. EV %"],
                     "Result": "Pending", "Units": 0.0, "Actual": pd.NA,
                     "GameKey": r["GameKey"], "TipUTC": r["TipUTC"], "Signal": r["Signal"],
@@ -2210,8 +2236,8 @@ with st.sidebar:
     books_on = st.multiselect("Sportsbooks", list(BRO_BOOKS.values()), key="books", help="Which sportsbooks to show prices from. ProphetX is always included.")
     min_edge = st.slider("Min edge (% after fees)", 0.0, 10.0, step=0.5, key="min_edge",
                          help="Expected profit per $100 bet: how much better the price is than the sportsbooks' fair chance, after fees.")
-    min_books = st.slider("Min sportsbooks agreeing", 1, 6, step=1, key="min_books",
-                          help="How many sportsbooks' prices went into the fair chance. More books = more trustworthy.")
+    min_books = st.slider("Min sources pricing it", 1, 6, step=1, key="min_books",
+                          help="How many sources (Novig plus sportsbooks) priced both sides of this prop. More = more trustworthy.")
     min_liq = st.slider("Min ProphetX money available ($)", 0, 500, step=5, key="min_liq")
     unique_parlays = st.toggle("Each player in one parlay only", key="unique_parlays")
     show_all = st.toggle("Show every pick", key="show_all",
@@ -2320,8 +2346,10 @@ with st.sidebar:
         st.write(f"**ProphetX:** {slate_meta['px_games']} games, {slate_meta['px_props']} player props "
                  f"({slate_meta['px_unmatched']} with no sportsbook line to compare against).")
         st.write(f"**Sportsbooks:** {slate_meta['book_games']} games, {slate_meta['book_props']} player props.")
+        if slate_meta.get("credits_used"):
+            st.write(f"**Credits the last refresh used:** {slate_meta['credits_used']}.")
         if slate_meta.get("credits_left") not in (None, ""):
-            st.write(f"**The Odds API credits left this month:** {slate_meta['credits_left']}. Each refresh uses {len(ODDS_MARKETS)} per game.")
+            st.write(f"**The Odds API credits left this month:** {slate_meta['credits_left']}. Each refresh should use {len(ODDS_MARKETS)} per game.")
 
 tab_singles, tab_2leg, tab_3leg, tab_perf, tab_me, tab_how = st.tabs([
     f"📋 Singles ({len(df)})",
@@ -2378,10 +2406,10 @@ with tab_singles:
             "Game": st.column_config.TextColumn("Game", width=fit_width(view["Game"], "Game")),
             "Starts": st.column_config.DatetimeColumn("Starts", format="ddd h:mm a", width=fit_width(["Wed 12:00 pm"], "Starts")),
             "Edge %": st.column_config.NumberColumn("Edge", format="%+.1f%%", width=fit_width(view["Edge %"], "Edge", 2), help="Expected profit per $100 bet, after fees"),
-            "Fair chance %": st.column_config.NumberColumn("Fair chance", format="%.1f%%", width=fit_width(view["Fair chance %"], "Fair chance", 1), help="The sportsbooks' combined view of the chance this wins, with their margin taken out"),
+            "Fair chance %": st.column_config.NumberColumn("Fair chance", format="%.1f%%", width=fit_width(view["Fair chance %"], "Fair chance", 1), help="The chance this wins according to the Novig exchange's prices (or the sportsbooks' middle value when Novig has none), margin removed"),
             "Size (units)": st.column_config.NumberColumn("Size", format="%.2gu", width=fit_width(view["Size (units)"], "Size", 1), help="Suggested bet in units. 0 = too thin an edge to size: skip or bet the minimum."),
             "Available $": st.column_config.NumberColumn("Available", format="$%d", width=fit_width(["$1,000"], "Available", 1), help="ProphetX only: dollars on offer at this price"),
-            "Books": st.column_config.NumberColumn("Books", format="%d", width=fit_width(view["Books"], "Books"), help="Sportsbooks behind the fair chance"),
+            "Books": st.column_config.NumberColumn("Books", format="%d", width=fit_width(view["Books"], "Books"), help="Sources with both sides priced behind the fair chance"),
             "Open": st.column_config.LinkColumn("Open", display_text="Open ↗", width=70, help="Opens the sportsbook"),
             "Notes": st.column_config.TextColumn("Notes", width=fit_width(view["Notes"], "Notes", max_px=320 if admin_on else 620), help="Tonight's situation for this player"),
         }
@@ -2630,16 +2658,18 @@ with tab_me:
 with tab_how:
     st.subheader("❓ How the picks are made")
     st.markdown(f"""
-**1. Fair chance.** For every player prop, the app reads the prices at up to a dozen US sportsbooks, removes each book's
-built-in margin, and takes the middle value. That is the **fair chance** the bet wins. A sportsbook is never judged against
-its own price.
+**1. Fair chance.** For every player prop the app takes the two prices on the Novig exchange, removes the small margin, and
+calls that the **fair chance** the bet wins. Novig is used because, on 111 games tested against real results, it was a more
+accurate guide than the sportsbooks. When Novig has no two-sided price, the middle value across the sportsbooks is used and
+the pick is marked down a little.
 
 **2. Edge.** A pick is any price, on ProphetX or at a sportsbook, that pays more than the fair chance says it should, after fees.
 **Edge** is the expected profit per $100 bet. ProphetX's fee ({TAKER_FEE * 100:g}% × price × (1 − price) per contract, paid on every
 fill) is already taken out.
 
 **3. Confidence (0-100).** This is the estimated chance the pick wins, and it is what the board is ranked by. It starts from the
-fair chance and moves {MODEL_WEIGHT * 100:.0f}% of the way toward the app's own projection, by at most {MODEL_CAP:g} points.
+fair chance and, for shots and assists, moves {MODEL_WEIGHT["Shots on goal"] * 100:.0f}% of the way toward the app's own projection, by at most
+{MODEL_CAP:g} points. For points, saves and goals the projection is shown in the notes but not used: against real prices it added nothing.
 
 The projection was fitted on every NHL box score from 2023-24 and 2024-25 and checked on the two seasons after, which it had
 never seen. Its predicted chances matched what happened to within a point or two. What it found:
@@ -2670,7 +2700,12 @@ Ranked by the chance they win. A parlay wins less often than its legs, so expect
 **7. If a player doesn't play,** ProphetX voids the contract and returns the money, and sportsbooks cancel the bet. A player who
 is demoted or leaves hurt still counts.
 
-**8. The record.** Strategy Results logs every pick at the default settings and grades it from the NHL box score. **Beat the Close**
+**8. What the price test found (111 games, 28 Nov to 12 Dec 2026, prices one hour before the game).**
+Sportsbook prices that beat Novig's fair chance by 2% to 12% won 57% of the time at about even money, across 284 bets. Most were
+Unders on shots. Bets that only beat the *sportsbooks'* middle value lost money, which is why the app no longer uses it first.
+Betting every Over blindly lost about 7%; every Under about 4%. Two weeks is a small sample, so treat this as encouraging, not proven.
+
+**9. The record.** Strategy Results logs every pick at the default settings and grades it from the NHL box score. **Beat the Close**
 compares the price you got with the fair chance just before the game. Staying above zero there is the earliest sign the picks are real.
 """)
 

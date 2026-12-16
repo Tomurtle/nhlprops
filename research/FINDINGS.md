@@ -25,3 +25,26 @@ What moves a player's numbers (effect on his expected count):
 Not tested: whether the model beats the sportsbooks' prices. That needs historical odds, which cost
 The Odds API credits. Until then the app moves only 30% of the way from the books' fair chance toward
 the model, capped at 5 points, and saves both numbers with every pick so the right weight can be fitted.
+
+# Price test, 15 Dec 2026
+
+Data: sportsbook, Novig and ProphetX prop prices one hour before each game for 111 games, 28 Nov to
+12 Dec 2026 (shots, points, assists, saves), from The Odds API's history; 9,036 credits. Lined up with
+the real box scores: about 5,100 props priced by three or more sportsbooks.
+
+- **Novig is the better fair chance.** Its two-sided price beat the middle of the sportsbooks on every
+  stat (log loss 0.6619 vs 0.6636). Sportsbooks overstate Overs by about a point.
+- **Beating the sportsbooks' middle value did not pay.** Picks flagged that way lost: ProphetX -17% (128
+  bets, +/-12), Novig -8% (1,061 bets, +/-4), the four target sportsbooks -7% (73 bets, +/-13).
+- **Beating Novig's fair chance at a sportsbook did pay in this sample.** Edge 2-12%, one bet per prop at
+  the best sportsbook: 284 bets, 57.4% winners at an average price of about even money, +15% (+/-6).
+  Positive in both halves of the dates and at every sportsbook; about four in five were Unders, mostly
+  shots on goal. The return is larger than the edge claimed, so part of it is luck.
+- **ProphetX rarely beat Novig.** Only 21 ProphetX prices did so by 2% or more in 15 game-nights.
+- **Blind bets:** every Over lost 7.2%, every Under 3.6%, at the best price among ProphetX and the four books.
+- **Likelihood is well measured.** Sides rated 60-65% won 64.5%; 65-70% won 69.3%; 70%+ won 74.2%.
+- **The model:** against real prices it added a little for shots and assists (best weight about 0.3, wide
+  range) and nothing for points or saves. The app uses 0.2 for shots and assists and 0 elsewhere.
+
+Limits: 15 game-nights; one snapshot an hour before the game; three versions of the fair chance were
+compared on the same data; goals, blocked shots and power-play points were not in the pull.
