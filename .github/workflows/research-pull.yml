@@ -1,0 +1,33 @@
+name: "Research: pull NHL history"
+
+# One-off data pull for the accuracy study. Downloads free NHL box scores and saves them
+# into research/data/. Runs only when research/pull_trigger.txt changes, or by hand.
+on:
+  push:
+    paths:
+      - research/pull_trigger.txt
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: research-pull
+  cancel-in-progress: false
+
+jobs:
+  pull:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download box scores
+        run: python3 research/pull_nhl_history.py
+      - name: Save the data to the repo
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add research/data
+          git commit -m "Research data: NHL player game logs" || echo "nothing new"
+          git pull --rebase
+          git push

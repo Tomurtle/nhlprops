@@ -3,9 +3,11 @@ name: Cancel unfilled limit orders
 # Cancels the dashboard's unfilled ProphetX limit orders shortly before puck drop,
 # whether or not the dashboard is open. It only cancels; it never places an order.
 on:
-  schedule:
-    # Every 15 minutes, 10 AM to 10 PM Mountain (17:00-05:59 UTC). GitHub can start these late.
-    - cron: "*/15 17-23,0-5 * * *"
+  # Timer switched off until live limit orders are in use (each run costs GitHub Actions minutes).
+  # To switch it on, remove the "# " from the next three lines.
+  # schedule:
+  #   # Every 15 minutes, 10 AM to 10 PM Mountain (17:00-05:59 UTC). GitHub can start these late.
+  #   - cron: "*/15 17-23,0-5 * * *"
   workflow_dispatch:
     inputs:
       dry_run:
