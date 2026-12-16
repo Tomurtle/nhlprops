@@ -54,33 +54,17 @@ def quad(ctx, p0, ctrl, p2):
                  p2[0] + 2 / 3 * (ctrl[0] - p2[0]), p2[1] + 2 / 3 * (ctrl[1] - p2[1]), p2[0], p2[1])
 
 
-# One flame shape streaming up and back (to the right) from the puck, as the turtle heads left.
-# It is a row of licks: out to a tip with a full, rounded edge, then back in to a valley with a hollow edge.
-START = (285, 470)
-LICKS = [   # (tip, valley after it)
-    ((395, 205), (505, 350)),
-    ((600, 60), (700, 300)),
-    ((845, 95), (850, 335)),
-    ((975, 240), (915, 455)),
-    ((990, 475), (935, 625)),
-    ((965, 700), (880, 770)),
-]
-ORIGIN = (690, 560)
+# A single flame rising off the puck and leaning back (to the right), as the turtle heads left.
+ORIGIN = (640, 540)
 
 
 def flame_path(scale):
-    def sc(pt):
-        return (ORIGIN[0] + (pt[0] - ORIGIN[0]) * scale, ORIGIN[1] + (pt[1] - ORIGIN[1]) * scale)
-    cur = sc(START)
-    c.move_to(*cur)
-    for tip, valley in LICKS:
-        tip, valley = sc(tip), sc(valley)
-        for a, b, k in ((cur, tip, 0.34), (tip, valley, -0.20)):
-            mx, my = (a[0] + b[0]) / 2, (a[1] + b[1]) / 2
-            dx, dy = b[0] - a[0], b[1] - a[1]
-            quad(c, a, (mx + dy * k, my - dx * k), b)      # bulge to the left of travel = outward on the way up
-        cur = valley
-    c.line_to(*sc((600, 640)))
+    def sc(x, y):
+        return (ORIGIN[0] + (x - ORIGIN[0]) * scale, ORIGIN[1] + (y - ORIGIN[1]) * scale)
+    c.move_to(*sc(300, 500))
+    c.curve_to(*sc(205, 255), *sc(560, 330), *sc(690, 35))        # full left edge sweeping up to one tip
+    c.curve_to(*sc(700, 230), *sc(1010, 330), *sc(940, 600))      # hollow right edge back down
+    c.line_to(*sc(600, 640))
     c.close_path()
 
 
@@ -95,8 +79,8 @@ def flames(scale, colour, outline):
 
 
 flames(1.00, (0.93, 0.20, 0.08), True)      # red outer
-flames(0.80, (1.00, 0.52, 0.04), False)     # orange
-flames(0.60, (1.00, 0.84, 0.18), False)     # yellow core
+flames(0.76, (1.00, 0.52, 0.04), False)     # orange
+flames(0.52, (1.00, 0.84, 0.18), False)     # yellow core
 
 # The puck: a thick disc seen a little from above, tipped slightly forward.
 c.save()
@@ -152,8 +136,20 @@ shell = Image.fromarray(np.dstack([np.clip(rgb, 0, 255).astype(np.uint8), buf[..
 out = Image.new("RGBA", (S, S), (0, 0, 0, 0))
 out.alpha_composite(shell)
 out.alpha_composite(turtle_img)
+# A thin white line around the whole logo, so the black outline still shows on a dark background.
+WHITE_LINE = 9
+mask = np.asarray(out)[..., 3] > 40
+halo = ndi.binary_dilation(mask, structure=ndi.generate_binary_structure(2, 1), iterations=WHITE_LINE)
+halo_img = np.zeros((S, S, 4), dtype=np.uint8)
+halo_img[halo] = (255, 255, 255, 255)
+from PIL import ImageFilter
+halo_layer = Image.fromarray(halo_img, "RGBA").filter(ImageFilter.GaussianBlur(1.2))
+framed = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+framed.alpha_composite(halo_layer)
+framed.alpha_composite(out)
+out = framed
 box = out.getbbox()
-pad = 14
+pad = 6
 side = max(box[2] - box[0], box[3] - box[1]) + 2 * pad
 sq = Image.new("RGBA", (side, side), (0, 0, 0, 0))
 sq.alpha_composite(out.crop(box), ((side - (box[2] - box[0])) // 2, (side - (box[3] - box[1])) // 2))

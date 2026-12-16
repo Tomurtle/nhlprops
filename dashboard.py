@@ -22,7 +22,7 @@ from rapidfuzz import process, fuzz
 
 load_dotenv()
 
-APP_TITLE = "Tomurtle's NHL ProphetX Puck Props"
+APP_TITLE = "Tomurtle's NHL Puck Props"
 # Logo: logo.png sits next to this file in the repo. If it is ever missing the app still runs.
 LOGO_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logo.png")
 try:
@@ -37,7 +37,7 @@ BASE_URL = "https://cash.api.prophetx.co/partner"
 ODDS_BASE = "https://api.the-odds-api.com/v4"
 NHL_WEB = "https://api-web.nhle.com/v1"
 NHL_STATS = "https://api.nhle.com/stats/rest/en"
-APP_VERSION = "v0.4"
+APP_VERSION = "v0.4.1"
 MST = ZoneInfo("America/Denver")
 EASTERN = ZoneInfo("America/New_York")
 
