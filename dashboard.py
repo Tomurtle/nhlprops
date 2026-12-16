@@ -37,7 +37,7 @@ BASE_URL = "https://cash.api.prophetx.co/partner"
 ODDS_BASE = "https://api.the-odds-api.com/v4"
 NHL_WEB = "https://api-web.nhle.com/v1"
 NHL_STATS = "https://api.nhle.com/stats/rest/en"
-APP_VERSION = "v0.5.1"
+APP_VERSION = "v0.5.2"
 MST = ZoneInfo("America/Denver")
 EASTERN = ZoneInfo("America/New_York")
 
@@ -57,8 +57,10 @@ STAT_BY_ODDS = {v[1]: k for k, v in STATS.items()}
 # Sportsbooks' "anytime goal scorer" is the same bet as Over 0.5 goals, quoted as a single Yes price.
 YES_ONLY_ODDS = {"player_goal_scorer_anytime": "Goals"}
 ODDS_MARKETS = [v[1] for v in STATS.values()] + list(YES_ONLY_ODDS)
-# The sportsbooks shown as places to bet (The Odds API key: name on screen). All four are in its "us" region.
-BRO_BOOKS = {"fanduel": "FanDuel", "draftkings": "DraftKings", "betmgm": "BetMGM", "williamhill_us": "Caesars"}
+# The sportsbooks shown as places to bet (The Odds API key: name on screen). Other books are still read,
+# but only to work out the fair chance. To show another book's picks, add it here, e.g. "draftkings": "DraftKings".
+BRO_BOOKS = {"fanduel": "FanDuel"}
+BOOK_LABEL = next(iter(BRO_BOOKS.values())) if len(BRO_BOOKS) == 1 else "Sportsbooks"
 PX = "ProphetX"
 # Where the fair chance comes from. Novig is a low-margin exchange; in a test on 111 games (28 Nov - 12 Dec 2026)
 # its two-sided price was a more accurate fair chance than the middle of the sportsbooks, and sportsbook prices
@@ -1073,7 +1075,7 @@ def render_parlay_tab(pool, unique_only, tab_prefix="par"):
     most = max_parlay_legs(pool)
     with st.container(key=f"sub_{tab_prefix}"):
         if most < 2:
-            st.info("Need at least 2 sportsbook picks with an edge, at one book, from different games, to build a parlay. "
+            st.info(f"Need at least 2 {BOOK_LABEL} picks with an edge, from different games, to build a parlay. "
                     "Try lowering the edge threshold in the sidebar, or tap Refresh closer to game time.")
             return
         if most == 2:
@@ -1085,7 +1087,7 @@ def render_parlay_tab(pool, unique_only, tab_prefix="par"):
                                  help=f"Up to {most} tonight: every leg has to be at the same sportsbook and from a different game.")
         parlays = build_parlays(pool, num_legs, unique_only=unique_only)
         st.caption(
-            f"{num_legs}-leg parlays for the sportsbooks, ranked by the chance they win. Every leg is at the same book, is a pick "
+            f"{num_legs}-leg parlays for {BOOK_LABEL if len(BRO_BOOKS) == 1 else 'the sportsbooks'}, ranked by the chance they win. Every leg is at the same book, is a pick "
             "with an edge on its own, and comes from a different game. Skips ⚠️ picks. **Pays** is the legs' prices multiplied "
             "together, which is what a book pays on a parlay across different games; check the slip shows the same number. "
             "Tick ✅ once you've placed one."
@@ -2256,7 +2258,10 @@ with st.sidebar:
         )
     only_24h = st.toggle("Only games starting within 24h", key="only_24h")
     stats_on = st.multiselect("Stats", list(STATS), key="stats")
-    books_on = st.multiselect("Sportsbooks", list(BRO_BOOKS.values()), key="books", help="Which sportsbooks to show prices from. ProphetX is always included.")
+    if len(BRO_BOOKS) > 1:
+        books_on = st.multiselect("Sportsbooks", list(BRO_BOOKS.values()), key="books", help="Which sportsbooks to show prices from. ProphetX is always included.")
+    else:
+        books_on = list(BRO_BOOKS.values())
     min_edge = st.slider("Min edge (% after fees)", 0.0, 10.0, step=0.5, key="min_edge",
                          help="Expected profit per $100 bet: how much better the price is than the sportsbooks' fair chance, after fees.")
     min_books = st.slider("Min sources pricing it", 1, 6, step=1, key="min_books",
@@ -2351,7 +2356,7 @@ with header_box:
         "<div class='tm-stats'>"
         f"<span>Upcoming games <b>{total_games}</b></span>"
         f"<span>ProphetX picks <b>{n_px}</b></span>"
-        f"<span>Sportsbook picks <b>{n_book}</b></span>"
+        f"<span>{BOOK_LABEL} picks <b>{n_book}</b></span>"
         f"<span>🟢 High confidence <b>{high_count}</b></span>"
         f"<span>✅ Checked off <b>{placed_count}</b></span>"
         f"<em>Updated {updated} · refreshes only when you tap Refresh · tick ✅ on a pick once you've placed it</em>"
@@ -2387,7 +2392,9 @@ with tab_singles:
     dry = st.session_state.get("trade_dry_run", True)
     sub_singles = st.container(key="sub_singles")
     with sub_singles:
-        where = st.radio("Where", ["Everything", "ProphetX", "Sportsbooks"], horizontal=True, key="where_view", label_visibility="collapsed")
+        if st.session_state.get("where_view") not in (None, "Everything", "ProphetX", BOOK_LABEL):
+            st.session_state["where_view"] = "Everything"
+        where = st.radio("Where", ["Everything", "ProphetX", BOOK_LABEL], horizontal=True, key="where_view", label_visibility="collapsed")
         st.caption(
             "Ranked by **confidence**: the estimated chance the pick wins. Click any column name to sort. "
             + ("" if admin_on else "Tick ✅ once you've placed a bet. ")
@@ -2589,7 +2596,7 @@ with tab_perf:
             if st.session_state.get("history_status"):
                 st.warning(st.session_state["history_status"])
             st.caption("Every pick the dashboard recommends at its default settings, whether or not anyone bet it. This is the paper record.")
-            strat_view = st.radio("Which picks", ["ProphetX singles", "Sportsbook singles", "2-Leg Parlays", "3-Leg Parlays"], horizontal=True, key="strat_view", label_visibility="collapsed")
+            strat_view = st.radio("Which picks", ["ProphetX singles", f"{BOOK_LABEL} singles", "2-Leg Parlays", "3-Leg Parlays"], horizontal=True, key="strat_view", label_visibility="collapsed")
         if strat_view.endswith("singles"):
             kind = "px" if strat_view.startswith("ProphetX") else "book"
             show_shadow = st.toggle(
@@ -2681,7 +2688,7 @@ calls that the **fair chance** the bet wins. Novig is used because, on 111 games
 accurate guide than the sportsbooks. When Novig has no two-sided price, the middle value across the sportsbooks is used and
 the pick is marked down a little.
 
-**2. Edge.** A pick is any price, on ProphetX or at a sportsbook, that pays more than the fair chance says it should, after fees.
+**2. Edge.** A pick is any price, on ProphetX or at {BOOK_LABEL if len(BRO_BOOKS) == 1 else "a sportsbook"}, that pays more than the fair chance says it should, after fees.
 **Edge** is the expected profit per $100 bet. ProphetX's fee ({TAKER_FEE * 100:g}% × price × (1 − price) per contract, paid on every
 fill) is already taken out.
 
@@ -2712,7 +2719,7 @@ likely winner, usually at a short price; a Lean pick can still have the bigger e
 **5. Warnings.** ⚠️ *Edge looks too good* means the edge is {TOO_GOOD_EV:g}% or more, which is more often a scratch, a line
 change or a stale price than a gift. Check the news first. These picks are capped at {TOO_GOOD_CAP:g} confidence and left out of parlays.
 
-**6. Parlays** are for the sportsbooks. Every leg is a pick with an edge on its own, at the same book, from a different game.
+**6. Parlays** are for {BOOK_LABEL if len(BRO_BOOKS) == 1 else "the sportsbooks"}. Every leg is a pick with an edge on its own, at the same book, from a different game.
 Ranked by the chance they win. A parlay wins less often than its legs, so expect long losing runs even when the edge is real.
 
 **7. If a player doesn't play,** ProphetX voids the contract and returns the money, and sportsbooks cancel the bet. A player who
