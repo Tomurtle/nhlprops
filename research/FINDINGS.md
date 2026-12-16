@@ -48,3 +48,12 @@ the real box scores: about 5,100 props priced by three or more sportsbooks.
 
 Limits: 15 game-nights; one snapshot an hour before the game; three versions of the fair chance were
 compared on the same data; goals, blocked shots and power-play points were not in the pull.
+
+# Shots ladder for parlays, 15 Dec 2026
+
+- Novig prices both sides of every rung of the shots ladder (0.5 to 5.5). Across 4,341 rungs in the price
+  test its fair chance matched results closely, including the high end (76% fair -> 79% actual; 84% -> 85%).
+- The six most likely shots Overs each night (one per player, at most three per game) averaged 84% a leg.
+  The 6-leg parlay hit on 7 of 15 nights (expected 37%); the 8-leg on 3 of 14 (expected 24%).
+- A three-game sample of FanDuel's ladder (13 Dec) was priced a median 4.5% under Novig's fair chance per
+  leg in the 75%+ range, so a 6-leg parlay is roughly 25% under fair.

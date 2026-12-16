@@ -37,7 +37,7 @@ BASE_URL = "https://cash.api.prophetx.co/partner"
 ODDS_BASE = "https://api.the-odds-api.com/v4"
 NHL_WEB = "https://api-web.nhle.com/v1"
 NHL_STATS = "https://api.nhle.com/stats/rest/en"
-APP_VERSION = "v0.6"
+APP_VERSION = "v0.7"
 MST = ZoneInfo("America/Denver")
 EASTERN = ZoneInfo("America/New_York")
 
@@ -56,7 +56,13 @@ MARKET_ORDER = list(STATS)
 STAT_BY_ODDS = {v[1]: k for k, v in STATS.items()}
 # Sportsbooks' "anytime goal scorer" is the same bet as Over 0.5 goals, quoted as a single Yes price.
 YES_ONLY_ODDS = {"player_goal_scorer_anytime": "Goals"}
-ODDS_MARKETS = [v[1] for v in STATS.values()] + list(YES_ONLY_ODDS)
+# The shots ladder ("1+", "2+", "3+ shots"...), which sportsbooks list as Over-only prices at each rung.
+# Novig prices both sides of every rung, so each one gets its own fair chance.
+ALT_ODDS = {"player_shots_on_goal_alternate": "Shots on goal"}
+ODDS_MARKETS = [v[1] for v in STATS.values()] + list(YES_ONLY_ODDS) + list(ALT_ODDS)
+# Parlay leg styles: the range of fair win chance a leg must fall in.
+PARLAY_STYLES = {"Safest legs": (75.0, 93.0), "Balanced": (60.0, 80.0), "Bigger payout": (45.0, 65.0)}
+RECORD_STYLE = "Safest legs"     # the style used for the 6- and 8-leg slates in the paper record
 # The sportsbooks shown as places to bet (The Odds API key: name on screen). Other books are still read,
 # but only to work out the fair chance. To show another book's picks, add it here, e.g. "draftkings": "DraftKings".
 BRO_BOOKS = {"fanduel": "FanDuel"}
@@ -108,7 +114,7 @@ DEFAULTS = {
     "only_24h": True,
     "min_edge": 2.0,          # ProphetX picks: expected profit per $100 bet, after fees
     "min_edge_book": 0.0,     # sportsbook picks: at least a fair price
-    "parlay_edge": -3.0,      # parlay legs may be priced this far under fair, so a long parlay can be built every night
+    "parlay_edge": -6.0,      # parlay legs may be priced this far under fair: a sportsbook's shots ladder runs about 5% under
     "same_game": True,        # parlays may take up to SAME_GAME_CAP players from one game
     "min_liq": 25,            # dollars available on ProphetX at the price shown
     "min_books": 3,           # sportsbooks whose prices agree on the fair chance
@@ -535,7 +541,7 @@ def fetch_book_props(notes):
             bkey = bm.get("key")
             for m in bm.get("markets") or []:
                 yes_only = m.get("key") in YES_ONLY_ODDS
-                stat = YES_ONLY_ODDS.get(m.get("key")) or STAT_BY_ODDS.get(m.get("key"))
+                stat = YES_ONLY_ODDS.get(m.get("key")) or ALT_ODDS.get(m.get("key")) or STAT_BY_ODDS.get(m.get("key"))
                 if not stat:
                     continue
                 for o in m.get("outcomes") or []:
@@ -941,8 +947,8 @@ def score_candidate(c, stake=0.0):
     score = win * 100.0
     if c["FairSrc"] != "Novig":
         score -= 3.0                      # no exchange price: the sportsbooks' middle was the less accurate guide in testing
-    if c["Books"] < 3:
-        score -= 4.0                      # only one or two sources behind the fair chance
+    if c["FairSrc"] != "Novig" and c["Books"] < 3:
+        score -= 4.0                      # no exchange price and only one or two sportsbooks behind the fair chance
     if "nostats" in c["Flags"]:
         score -= 2.0
     if c["Kind"] == "px" and (c["Liquidity ($)"] or 0) < 25:
@@ -968,8 +974,10 @@ def build_board(cands, f, now_mst):
         if f["only_24h"] and tip > cutoff:
             continue
         game_keys.add(c["GameKey"])
-        if c["Market"] not in f["stats"] or c["Books"] < f["min_books"]:
+        if c["Market"] not in f["stats"]:
             continue
+        if c["FairSrc"] != "Novig" and c["Books"] < f["min_books"]:
+            continue      # with no exchange price, the fair chance needs several sportsbooks behind it
         if c["Kind"] == "px":
             if c["EV"] < f["min_edge"] or not f.get("show_px", True) or (c["Liquidity ($)"] or 0) < f["min_liq"]:
                 continue
@@ -1027,20 +1035,32 @@ def _parlay_row(venue, combo):
         "same_game": len({l["GameKey"] for l in combo}) < n,
     }
 
+def _parlay_pool(pool, band=None, sog_only=False):
+    """The legs a parlay may use: no ⚠️ picks, optionally shots on goal only and within a win-chance range."""
+    if pool is None or pool.empty:
+        return pool
+    d = pool[~pool["Flagged"]]
+    if sog_only:
+        d = d[d["Market"] == "Shots on goal"]
+    if band:
+        d = d[(d["Fair %"] >= band[0]) & (d["Fair %"] <= band[1])]
+    return d
+
 def _parlay_legs(grp):
     """One leg per player at one book: his most likely side, best first."""
     return grp.sort_values(["Fair %", "Est. EV %"], ascending=False).drop_duplicates(["GameKey", "PlayerKey"]).to_dict("records")
 
-def build_parlays(pool, num_legs, unique_only=True, same_game=False, max_pool=14, top_n=25):
+def build_parlays(pool, num_legs, unique_only=True, same_game=False, band=None, sog_only=False, max_pool=14, top_n=25):
     """Sportsbook parlays: every leg at the same book (that is how a parlay is placed), one leg per player,
     ranked by the chance the whole parlay wins. Legs come from different games unless `same_game` is on,
     which allows up to SAME_GAME_CAP players from one game. Up to three legs, every combination is tried.
     Longer parlays are built by taking the most likely legs in order, which gives the most likely parlay."""
+    pool = _parlay_pool(pool, band, sog_only)
     if pool is None or pool.empty:
         return []
     cap = SAME_GAME_CAP if same_game else 1
     out = []
-    for venue, grp in pool[~pool["Flagged"]].groupby("Venue"):
+    for venue, grp in pool.groupby("Venue"):
         legs = _parlay_legs(grp)
         if num_legs <= 3:
             for combo in itertools.combinations(legs[:max_pool], num_legs):
@@ -1100,13 +1120,11 @@ def sync_ticks(keys, ticked):
         st.session_state["locked_keys"] = new_locked
         st.rerun()   # so the "Checked off" count in the header updates straight away
 
-def max_parlay_legs(pool, same_game=False):
+def max_parlay_legs(pool, same_game=False, band=None, sog_only=False):
     """The most legs one parlay can have tonight at a single book: one per game, or up to
     SAME_GAME_CAP players per game when same-game legs are allowed."""
-    if pool is None or pool.empty:
-        return 0
-    clean = pool[~pool["Flagged"]]
-    if clean.empty:
+    clean = _parlay_pool(pool, band, sog_only)
+    if clean is None or clean.empty:
         return 0
     if not same_game:
         return int(clean.groupby("Venue")["GameKey"].nunique().max())
@@ -1114,11 +1132,19 @@ def max_parlay_legs(pool, same_game=False):
     return int(per_game.groupby("Venue").sum().max())
 
 def render_parlay_tab(pool, unique_only, same_game=False, tab_prefix="par"):
-    most = max_parlay_legs(pool, same_game)
     with st.container(key=f"sub_{tab_prefix}"):
+        c_style, c_sog = st.columns([0.7, 0.3], vertical_alignment="center")
+        with c_style:
+            style = st.radio("Leg style", list(PARLAY_STYLES), horizontal=True, key="parlay_style",
+                             help="Safest legs: each leg wins 75% or more of the time, so the parlay hits most often and pays least. "
+                                  "Balanced: 60-80% legs. Bigger payout: 45-65% legs, which rarely all win.")
+        with c_sog:
+            sog_only = st.toggle("Shots on goal only", value=True, key="parlay_sog_only")
+        band = PARLAY_STYLES[style]
+        most = max_parlay_legs(pool, same_game, band, sog_only)
         if most < 2:
-            st.info(f"Need at least 2 {BOOK_LABEL} picks with an edge, from different games, to build a parlay. "
-                    "Try lowering the edge threshold in the sidebar, or tap Refresh closer to game time.")
+            st.info(f"Not enough {BOOK_LABEL} legs for a \"{style}\" parlay right now. Try another leg style, lower the "
+                    "\"parlay legs\" edge in the sidebar, or tap Refresh closer to game time.")
             return
         if most == 2:
             num_legs = 2
@@ -1128,7 +1154,7 @@ def render_parlay_tab(pool, unique_only, same_game=False, tab_prefix="par"):
             num_legs = st.slider("Number of legs", 2, most, key="parlay_legs",
                                  help=f"Up to {most} tonight: every leg is at the same sportsbook, one leg per player"
                                       + (f", at most {SAME_GAME_CAP} players from one game." if same_game else ", one leg per game."))
-        parlays = build_parlays(pool, num_legs, unique_only=unique_only, same_game=same_game)
+        parlays = build_parlays(pool, num_legs, unique_only=unique_only, same_game=same_game, band=band, sog_only=sog_only)
         st.caption(
             f"{num_legs}-leg parlays for {BOOK_LABEL if len(BRO_BOOKS) == 1 else 'the sportsbooks'}, ranked by the chance they win. One leg per player, "
             f"each priced no worse than {st.session_state.get('parlay_edge', DEFAULTS['parlay_edge']):g}% against fair. Skips ⚠️ picks. "
@@ -1175,7 +1201,7 @@ def render_parlay_tab(pool, unique_only, same_game=False, tab_prefix="par"):
     }
     cfg.update({f"Leg {i}": st.column_config.TextColumn(f"Leg {i}", width=fit_width(view[f"Leg {i}"], f"Leg {i}")) for i in range(1, num_legs + 1)})
     edited = st.data_editor(
-        view, key=f"tbl_{tab_prefix}_{num_legs}_{st.session_state.get('tbl_nonce', 0)}", hide_index=True, use_container_width=True,
+        view, key=f"tbl_{tab_prefix}_{num_legs}_{style}_{sog_only}_{st.session_state.get('tbl_nonce', 0)}", hide_index=True, use_container_width=True,
         height=table_height(len(view)), column_config=cfg, disabled=[c for c in view.columns if c != "✅"],
     )
     sync_ticks(keys, edited["✅"])
@@ -1772,7 +1798,9 @@ def _update_parlays(df, pool, boxes, now_mst):
         used = {}
         for venue, legs in zip(df.loc[df["Kind"] == kind, "Venue"], df.loc[df["Kind"] == kind, "Legs"]):
             used.setdefault(venue, set()).update((l.get("gkey"), l.get("pid")) for l in _parse_legs(legs))
-        for p in build_parlays(pool, n, unique_only=True, same_game=(n >= 4 and DEFAULTS["same_game"]))[: (25 if n <= 3 else 1)]:
+        long_slate = n >= 4
+        for p in build_parlays(pool, n, unique_only=True, same_game=(long_slate and DEFAULTS["same_game"]),
+                               band=PARLAY_STYLES[RECORD_STYLE] if long_slate else None, sog_only=long_slate)[: (1 if long_slate else 25)]:
             legs = [leg_from_row(l) for l in p["legs"]]
             ids = {(l["gkey"], l["pid"]) for l in legs}
             seen = used.setdefault(p["venue"], set())
@@ -2313,11 +2341,11 @@ with st.sidebar:
                          help="Expected profit per $100 bet after fees: how much better the price is than the fair chance.")
     min_edge_book = st.slider(f"Min edge: {BOOK_LABEL} (%)", -2.0, 10.0, step=0.5, key="min_edge_book",
                               help="0 = the price is at least fair. Higher = only prices with a cushion, and fewer picks.")
-    parlay_edge = st.slider("Min edge: parlay legs (%)", -6.0, 5.0, step=0.5, key="parlay_edge",
+    parlay_edge = st.slider("Min edge: parlay legs (%)", -10.0, 5.0, step=0.5, key="parlay_edge",
                             help="Parlay legs can be priced a little under fair so that a long parlay can be built every night. "
                                  "Closer to 0 = better-priced legs but fewer of them.")
-    min_books = st.slider("Min sources pricing it", 1, 6, step=1, key="min_books",
-                          help="How many sources (Novig plus sportsbooks) priced both sides of this prop. More = more trustworthy.")
+    min_books = st.slider("Min sportsbooks when Novig has no price", 1, 6, step=1, key="min_books",
+                          help="Normally the fair chance comes from Novig. When Novig isn't pricing a prop, this many sportsbooks must price both sides before the app will use their middle value.")
     min_liq = st.slider("Min ProphetX money available ($)", 0, 500, step=5, key="min_liq")
     unique_parlays = st.toggle("Each player in one parlay only", key="unique_parlays")
     same_game = st.toggle("Parlays: allow players from the same game", key="same_game",
@@ -2401,7 +2429,7 @@ fetched_mst = datetime.fromisoformat(slate_meta["fetched_utc"]).astimezone(MST)
 updated = fetched_mst.strftime("%-I:%M %p %Z")
 board_age_min = (now_mst - fetched_mst).total_seconds() / 60.0
 
-most_legs = max_parlay_legs(pool, same_game)
+most_legs = max_parlay_legs(pool, same_game, PARLAY_STYLES[st.session_state.get("parlay_style", "Safest legs")], st.session_state.get("parlay_sog_only", True))
 placed_count = len(st.session_state["locked_keys"]) + len(st.session_state.get("saved_marks") or {})
 
 n_px = int((df["Kind"] == "px").sum()) if not df.empty else 0
@@ -2682,7 +2710,7 @@ with tab_perf:
                 breakeven_pct=(100.0 / done["Mult"].mean()) if not done.empty and done["Mult"].mean() > 0 else None,
                 show_tier=True, cat_col="Venue", cat_order=list(BRO_BOOKS.values()),
                 note="Each player is used in only one logged parlay per sportsbook, paid at the legs' prices multiplied together. "
-                     "For 6 and 8 legs only the night's most likely slate is logged, and same-game legs are paid as if they were separate games.",
+                     "For 6 and 8 legs only the night's most likely shots-on-goal slate (Safest legs) is logged, and same-game legs are paid as if they were separate games.",
                 log_cols=["Date", "Venue", "Label", "Mult", "Score", "Tier", "HitPct", "Result", "Units"],
                 empty_msg=f"No {kind.lower()} parlays graded yet. They are logged from today's board and graded once every leg has finished.",
             )
@@ -2776,10 +2804,12 @@ likely winner, usually at a short price; a Lean pick can still have the bigger e
 **5. Warnings.** ⚠️ *Edge looks too good* means the edge is {TOO_GOOD_EV:g}% or more, which is more often a scratch, a line
 change or a stale price than a gift. Check the news first. These picks are capped at {TOO_GOOD_CAP:g} confidence and left out of parlays.
 
-**6. Parlays** are for {BOOK_LABEL if len(BRO_BOOKS) == 1 else "the sportsbooks"}, one leg per player, ranked by the chance the whole parlay wins. Legs may be priced
-up to a few percent under fair (the "parlay legs" slider), because there are rarely six fairly priced legs on one night. That small
-shortfall multiplies: six legs each 3% under fair is a bet about 17% under fair. In the price test a 6-leg parlay built this way had
-about a 4% to 5% chance (1 night in 20 to 25) and an 8-leg about 1.5% (1 in 65). They are lottery tickets, not an edge.
+**6. Parlays** are for {BOOK_LABEL if len(BRO_BOOKS) == 1 else "the sportsbooks"} and built around shots on goal, one leg per player, ranked by the chance the whole parlay wins.
+The app reads the whole shots ladder (1+, 2+, 3+ shots...) and gets a fair chance for every rung from Novig, which was accurate across
+the ladder in testing. **Safest legs** uses rungs that win 75% of the time or more. In the test, the six most likely shots Overs each
+night averaged 84% a leg; the 6-leg parlay hit on 7 of 15 nights and the 8-leg on 3 of 14. The catch is price: a sportsbook's ladder
+runs about 5% under fair on every leg, and that multiplies, so a 6-leg parlay is a bet about 25% under fair. It wins often and pays
+little (roughly even money to +150). **Balanced** and **Bigger payout** use riskier rungs: they pay more and hit far less often.
 
 **7. If a player doesn't play,** ProphetX voids the contract and returns the money, and sportsbooks cancel the bet. A player who
 is demoted or leaves hurt still counts.
