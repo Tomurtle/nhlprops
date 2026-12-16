@@ -37,7 +37,7 @@ BASE_URL = "https://cash.api.prophetx.co/partner"
 ODDS_BASE = "https://api.the-odds-api.com/v4"
 NHL_WEB = "https://api-web.nhle.com/v1"
 NHL_STATS = "https://api.nhle.com/stats/rest/en"
-APP_VERSION = "v0.4.1"
+APP_VERSION = "v0.5"
 MST = ZoneInfo("America/Denver")
 EASTERN = ZoneInfo("America/New_York")
 
@@ -1021,7 +1021,7 @@ def build_parlays(pool, num_legs, unique_only=True, max_pool=14, top_n=25):
             hit = math.prod(l["Fair %"] / 100.0 for l in combo)
             mult = round(math.prod(american_to_decimal(l["Price"]) for l in combo), 2)
             score = round(100.0 * math.prod(l["Confidence"] / 100.0 for l in combo), 1)
-            hi, so = (36.0, 28.0) if num_legs == 2 else (22.0, 15.0)
+            hi, so = 100.0 * 0.60 ** num_legs, 100.0 * 0.53 ** num_legs      # every leg High / every leg Solid, on average
             out.append({
                 "key": f"P{num_legs}|{venue}|" + "|".join(sorted(f"{l['GameKey']}:{l['PlayerKey']}:{l['Market']}:{l['Side']}" for l in combo)),
                 "venue": venue, "comp_conf": score, "hit_pct": round(hit * 100.0, 1),
@@ -1061,20 +1061,43 @@ def sync_ticks(keys, ticked):
         st.session_state["locked_keys"] = new_locked
         st.rerun()   # so the "Checked off" count in the header updates straight away
 
-def render_parlay_tab(parlays, num_legs, tab_prefix):
+def max_parlay_legs(pool):
+    """The most legs one parlay can have tonight: the largest number of different games with a
+    clean sportsbook pick at a single book."""
+    if pool is None or pool.empty:
+        return 0
+    clean = pool[~pool["Flagged"]]
+    return int(clean.groupby("Venue")["GameKey"].nunique().max()) if not clean.empty else 0
+
+def render_parlay_tab(pool, unique_only, tab_prefix="par"):
+    most = max_parlay_legs(pool)
     with st.container(key=f"sub_{tab_prefix}"):
+        if most < 2:
+            st.info("Need at least 2 sportsbook picks with an edge, at one book, from different games, to build a parlay. "
+                    "Try lowering the edge threshold in the sidebar, or tap Refresh closer to game time.")
+            return
+        if most == 2:
+            num_legs = 2
+            st.markdown("**Legs: 2** (only two games have picks at the same book right now)")
+        else:
+            st.session_state["parlay_legs"] = min(max(int(st.session_state.get("parlay_legs", 2)), 2), most)
+            num_legs = st.slider("Number of legs", 2, most, key="parlay_legs",
+                                 help=f"Up to {most} tonight: every leg has to be at the same sportsbook and from a different game.")
+        parlays = build_parlays(pool, num_legs, unique_only=unique_only)
         st.caption(
             f"{num_legs}-leg parlays for the sportsbooks, ranked by the chance they win. Every leg is at the same book, is a pick "
             "with an edge on its own, and comes from a different game. Skips ⚠️ picks. **Pays** is the legs' prices multiplied "
             "together, which is what a book pays on a parlay across different games; check the slip shows the same number. "
             "Tick ✅ once you've placed one."
         )
+        if num_legs >= 4 and parlays:
+            st.caption(f"⚠️ A {num_legs}-leg parlay needs every leg to win. Even the best one here hits about {parlays[0]['hit_pct']:.0f}% of the time.")
         books = sorted({p["venue"] for p in parlays})
         pick_book = st.radio("Sportsbook", ["All"] + books, horizontal=True, key=f"{tab_prefix}_book", label_visibility="collapsed") if len(books) > 1 else "All"
     if pick_book != "All":
         parlays = [p for p in parlays if p["venue"] == pick_book]
     if not parlays:
-        st.info(f"Need at least {num_legs} sportsbook picks with an edge, at one book, from different games, to build {num_legs}-leg parlays.")
+        st.info(f"No {num_legs}-leg parlays right now. Try fewer legs.")
         return
     keys, rows = [p["key"] for p in parlays], []
     adopt_saved_marks(keys)
@@ -1103,7 +1126,7 @@ def render_parlay_tab(parlays, num_legs, tab_prefix):
     }
     cfg.update({f"Leg {i}": st.column_config.TextColumn(f"Leg {i}", width=fit_width(view[f"Leg {i}"], f"Leg {i}")) for i in range(1, num_legs + 1)})
     edited = st.data_editor(
-        view, key=f"tbl_{tab_prefix}_{st.session_state.get('tbl_nonce', 0)}", hide_index=True, use_container_width=True,
+        view, key=f"tbl_{tab_prefix}_{num_legs}_{st.session_state.get('tbl_nonce', 0)}", hide_index=True, use_container_width=True,
         height=table_height(len(view)), column_config=cfg, disabled=[c for c in view.columns if c != "✅"],
     )
     sync_ticks(keys, edited["✅"])
@@ -2317,8 +2340,7 @@ fetched_mst = datetime.fromisoformat(slate_meta["fetched_utc"]).astimezone(MST)
 updated = fetched_mst.strftime("%-I:%M %p %Z")
 board_age_min = (now_mst - fetched_mst).total_seconds() / 60.0
 
-parlays_2 = build_parlays(pool, num_legs=2, unique_only=unique_parlays)
-parlays_3 = build_parlays(pool, num_legs=3, unique_only=unique_parlays)
+most_legs = max_parlay_legs(pool)
 placed_count = len(st.session_state["locked_keys"]) + len(st.session_state.get("saved_marks") or {})
 
 n_px = int((df["Kind"] == "px").sum()) if not df.empty else 0
@@ -2351,10 +2373,9 @@ with st.sidebar:
         if slate_meta.get("credits_left") not in (None, ""):
             st.write(f"**The Odds API credits left this month:** {slate_meta['credits_left']}. Each refresh should use {len(ODDS_MARKETS)} per game.")
 
-tab_singles, tab_2leg, tab_3leg, tab_perf, tab_me, tab_how = st.tabs([
+tab_singles, tab_parlays, tab_perf, tab_me, tab_how = st.tabs([
     f"📋 Singles ({len(df)})",
-    f"✌️ 2-Leg Parlays ({len(parlays_2)})",
-    f"🤟 3-Leg Parlays ({len(parlays_3)})",
+    "🎯 Parlays" + (f" (up to {most_legs} legs)" if most_legs >= 2 else ""),
     "📈 Strategy Results",
     "👤 My Results",
     "❓ How It Works",
@@ -2551,11 +2572,8 @@ with tab_singles:
             mime="text/csv",
         )
 
-with tab_2leg:
-    render_parlay_tab(parlays_2, num_legs=2, tab_prefix="p2")
-
-with tab_3leg:
-    render_parlay_tab(parlays_3, num_legs=3, tab_prefix="p3")
+with tab_parlays:
+    render_parlay_tab(pool, unique_parlays)
 
 with tab_perf:
     with st.container(border=False, key="scroll_perf"):
