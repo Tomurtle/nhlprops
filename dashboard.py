@@ -37,7 +37,7 @@ BASE_URL = "https://cash.api.prophetx.co/partner"
 ODDS_BASE = "https://api.the-odds-api.com/v4"
 NHL_WEB = "https://api-web.nhle.com/v1"
 NHL_STATS = "https://api.nhle.com/stats/rest/en"
-APP_VERSION = "v0.7.1"
+APP_VERSION = "v1.0"
 MST = ZoneInfo("America/Denver")
 EASTERN = ZoneInfo("America/New_York")
 
