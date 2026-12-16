@@ -1,0 +1,5 @@
+streamlit==1.68.0
+pandas
+requests
+python-dotenv
+rapidfuzz

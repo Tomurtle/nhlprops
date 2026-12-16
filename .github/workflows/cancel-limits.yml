@@ -1,0 +1,38 @@
+name: Cancel unfilled limit orders
+
+# Cancels the dashboard's unfilled ProphetX limit orders shortly before puck drop,
+# whether or not the dashboard is open. It only cancels; it never places an order.
+on:
+  schedule:
+    # Every 15 minutes, 10 AM to 10 PM Mountain (17:00-05:59 UTC). GitHub can start these late.
+    - cron: "*/15 17-23,0-5 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Only list what would be cancelled"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cancel-limits
+  cancel-in-progress: false
+
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: cancel_limits.py
+          sparse-checkout-cone-mode: false
+      - name: Cancel limit orders close to puck drop
+        env:
+          PROPHETX_ACCESS_KEY: ${{ secrets.PROPHETX_ACCESS_KEY }}
+          PROPHETX_SECRET_KEY: ${{ secrets.PROPHETX_SECRET_KEY }}
+          NHL_TOURNAMENT_ID: ${{ secrets.NHL_TOURNAMENT_ID }}
+          DRY_RUN: ${{ inputs.dry_run && '1' || '' }}
+        run: python3 cancel_limits.py
