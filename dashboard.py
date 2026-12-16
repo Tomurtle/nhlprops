@@ -37,7 +37,7 @@ BASE_URL = "https://cash.api.prophetx.co/partner"
 ODDS_BASE = "https://api.the-odds-api.com/v4"
 NHL_WEB = "https://api-web.nhle.com/v1"
 NHL_STATS = "https://api.nhle.com/stats/rest/en"
-APP_VERSION = "v0.1"
+APP_VERSION = "v0.1.1"
 MST = ZoneInfo("America/Denver")
 EASTERN = ZoneInfo("America/New_York")
 
@@ -284,12 +284,18 @@ def _toi_min(v):
 def px_token():
     # Tokens last 20 minutes and ProphetX caps sessions per access key, so one
     # login is shared by every viewer instead of logging in on every click.
+    access, secret = get_secret("PROPHETX_ACCESS_KEY"), get_secret("PROPHETX_SECRET_KEY")
+    missing = [n for n, v in (("PROPHETX_ACCESS_KEY", access), ("PROPHETX_SECRET_KEY", secret)) if not str(v or "").strip()]
+    if missing:
+        raise RuntimeError("Missing from this app's Streamlit secrets: " + ", ".join(missing))
     r = requests.post(
         f"{BASE_URL}/auth/login",
-        json={"access_key": get_secret("PROPHETX_ACCESS_KEY"), "secret_key": get_secret("PROPHETX_SECRET_KEY")},
+        json={"access_key": str(access).strip(), "secret_key": str(secret).strip()},
         timeout=15,
     )
-    r.raise_for_status()
+    if r.status_code != 200:
+        # Say what ProphetX said (never the keys), so a rejected login can be told apart from a typo.
+        raise RuntimeError(f"ProphetX sign-in was refused ({r.status_code}): {(r.text or '')[:90]}")
     return r.json()["data"]["access_token"]
 
 def px_request(method, path, retries=2, **kwargs):
