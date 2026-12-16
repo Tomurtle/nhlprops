@@ -1,0 +1,36 @@
+name: "Research: pull odds history"
+
+# Downloads historical sportsbook prices for the accuracy study, within the credit budget set in
+# research/odds_job.json. Runs only when research/odds_trigger.txt changes, or by hand.
+on:
+  push:
+    paths:
+      - research/odds_trigger.txt
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: research-odds
+  cancel-in-progress: false
+
+jobs:
+  pull:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download prices
+        env:
+          ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
+        run: python3 research/pull_odds_history.py
+      - name: Save the data to the repo
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add research/odds || true
+          git commit -m "Research data: historical prop prices" || echo "nothing new"
+          git pull --rebase
+          git push
