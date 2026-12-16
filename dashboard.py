@@ -37,7 +37,7 @@ BASE_URL = "https://cash.api.prophetx.co/partner"
 ODDS_BASE = "https://api.the-odds-api.com/v4"
 NHL_WEB = "https://api-web.nhle.com/v1"
 NHL_STATS = "https://api.nhle.com/stats/rest/en"
-APP_VERSION = "v0.7"
+APP_VERSION = "v0.7.1"
 MST = ZoneInfo("America/Denver")
 EASTERN = ZoneInfo("America/New_York")
 
@@ -2767,22 +2767,32 @@ with tab_me:
 
 with tab_how:
     st.subheader("❓ How the picks are made")
+    _book = BOOK_LABEL if len(BRO_BOOKS) == 1 else "the sportsbooks"
     st.markdown(f"""
+**Quick start.** **Singles** lists single bets, most likely winner first. **Parlays** builds {_book} parlays: pick a leg style,
+slide to the number of legs, and the top row is the most likely slate. Tap **Refresh Live Slate** close to game time, because
+prices move. Tick ✅ on anything you place. Everything here is a suggestion: check the price on the bet slip before you bet.
+
 **1. Fair chance.** For every player prop the app takes the two prices on the Novig exchange, removes the small margin, and
 calls that the **fair chance** the bet wins. Novig is used because, on 111 games tested against real results, it was a more
-accurate guide than the sportsbooks. When Novig has no two-sided price, the middle value across the sportsbooks is used and
+accurate guide than the sportsbooks. When Novig isn't pricing a prop, the middle value across several sportsbooks is used and
 the pick is marked down a little.
 
-**2. Edge.** A pick is any price, on ProphetX or at {BOOK_LABEL if len(BRO_BOOKS) == 1 else "a sportsbook"}, that pays more than the fair chance says it should, after fees.
-**Edge** is the expected profit per $100 bet. ProphetX's fee ({TAKER_FEE * 100:g}% × price × (1 − price) per contract, paid on every
-fill) is already taken out.
+**2. Edge.** Edge is the expected profit per $100 bet: how much better the price is than the fair chance, after fees. ProphetX's fee
+({TAKER_FEE * 100:g}% × price × (1 − price) per contract, paid on every fill) is already taken out. The sidebar has three minimums:
+
+| Slider | Starts at | Meaning |
+|---|---|---|
+| Min edge: ProphetX | {DEFAULTS["min_edge"]:g}% | Only prices with a cushion |
+| Min edge: {BOOK_LABEL} | {DEFAULTS["min_edge_book"]:g}% | The price is at least fair |
+| Min edge: parlay legs | {DEFAULTS["parlay_edge"]:g}% | Legs may be a little under fair, or there would rarely be enough of them |
 
 **3. Confidence (0-100).** This is the estimated chance the pick wins, and it is what the board is ranked by. It starts from the
 fair chance and, for shots and assists, moves {MODEL_WEIGHT["Shots on goal"] * 100:.0f}% of the way toward the app's own projection, by at most
 {MODEL_CAP:g} points. For points, saves and goals the projection is shown in the notes but not used: against real prices it added nothing.
 
 The projection was fitted on every NHL box score from 2023-24 and 2024-25 and checked on the two seasons after, which it had
-never seen. Its predicted chances matched what happened to within a point or two. What it found:
+never seen. Its predicted chances matched what happened to within a few points. What it found:
 
 | What | Effect on shots | Effect on points, assists, goals |
 |---|---|---|
@@ -2793,34 +2803,45 @@ never seen. Its predicted chances matched what happened to within a point or two
 | Opponent played last night | +2% | +4% |
 | Hot last five games | +2% for a clearly hot stretch | None. Scoring streaks did not carry over |
 
-Goalie saves depend on his team's shots allowed and the opponent's shots taken, and are the hardest stat to call. Blocked
-shots and power-play points use the sportsbooks' fair chance alone, because the NHL's game log doesn't carry them.
-The notes on each pick show the model's number beside the books'. A pick loses a few points when only one or two books
-back the fair chance, or when stats couldn't be matched.
+Goalie saves are the hardest stat to call. Blocked shots and power-play points use the fair chance alone, because the NHL's game
+log doesn't carry them. The notes on each pick show the model's number beside the fair chance. A pick loses a few points when
+Novig isn't pricing it, or when the player's stats couldn't be matched.
 
 **4. Tiers.** 🟢 High = {TIER_HIGH:g} or more, 🟡 Solid = {TIER_SOLID:g} or more, ⚪ Lean = below that. A high-confidence pick is a
 likely winner, usually at a short price; a Lean pick can still have the bigger edge.
 
 **5. Warnings.** ⚠️ *Edge looks too good* means the edge is {TOO_GOOD_EV:g}% or more, which is more often a scratch, a line
-change or a stale price than a gift. Check the news first. These picks are capped at {TOO_GOOD_CAP:g} confidence and left out of parlays.
+change or a stale price than a gift. Check the news first. These picks are capped at {TOO_GOOD_CAP:g} confidence. Any ⚠️ pick is left
+out of parlays and batch orders.
 
-**6. Parlays** are for {BOOK_LABEL if len(BRO_BOOKS) == 1 else "the sportsbooks"} and built around shots on goal, one leg per player, ranked by the chance the whole parlay wins.
-The app reads the whole shots ladder (1+, 2+, 3+ shots...) and gets a fair chance for every rung from Novig, which was accurate across
-the ladder in testing. **Safest legs** uses rungs that win 75% of the time or more. In the test, the six most likely shots Overs each
-night averaged 84% a leg; the 6-leg parlay hit on 7 of 15 nights and the 8-leg on 3 of 14. The catch is price: a sportsbook's ladder
-runs about 5% under fair on every leg, and that multiplies, so a 6-leg parlay is a bet about 25% under fair. It wins often and pays
-little (roughly even money to +150). **Balanced** and **Bigger payout** use riskier rungs: they pay more and hit far less often.
+**6. Parlays** are for {_book} and built around shots on goal: one leg per player, ranked by the chance the whole parlay wins.
+
+- **The shots ladder.** The app reads every rung ({_book} shows them as "1+ shots", "2+ shots"; here they read Over 0.5, Over 1.5)
+  and gets a fair chance for each from Novig, which was accurate across the ladder in testing.
+- **Leg styles.** *Safest legs* win {PARLAY_STYLES["Safest legs"][0]:g}% of the time or more each. *Balanced* legs win {PARLAY_STYLES["Balanced"][0]:g}-{PARLAY_STYLES["Balanced"][1]:g}%. *Bigger payout* legs win
+  {PARLAY_STYLES["Bigger payout"][0]:g}-{PARLAY_STYLES["Bigger payout"][1]:g}%: they pay more and rarely all win.
+- **What to expect.** In the test, the six most likely shots Overs each night averaged 84% a leg. The 6-leg parlay hit on 7 of 15
+  nights and the 8-leg on 3 of 14.
+- **The catch is price.** A sportsbook's ladder runs about 5% under fair on every leg, and that multiplies: a 6-leg parlay is a bet
+  about 25% under fair. It wins often and pays little, roughly even money.
+- **Same-game legs.** With the sidebar switch on, a parlay may use up to {SAME_GAME_CAP} players from one game, which is what makes 6 to 8
+  legs possible on short nights. Those parlays are marked 🔁. The book prices same-game legs its own way, so **Pays** is an estimate
+  for them: go by the bet slip.
 
 **7. If a player doesn't play,** ProphetX voids the contract and returns the money, and sportsbooks cancel the bet. A player who
 is demoted or leaves hurt still counts.
 
 **8. What the price test found (111 games, 28 Nov to 12 Dec 2026, prices one hour before the game).**
-Sportsbook prices that beat Novig's fair chance by 2% to 12% won 57% of the time at about even money, across 284 bets. Most were
-Unders on shots. Bets that only beat the *sportsbooks'* middle value lost money, which is why the app no longer uses it first.
-Betting every Over blindly lost about 7%; every Under about 4%. Two weeks is a small sample, so treat this as encouraging, not proven.
+Across all sportsbooks, prices that beat Novig's fair chance by 2% to 12% won 57% of the time at about even money, over 284 bets.
+Most were Unders on shots. FanDuel on its own had few of them: under one a night at a 2% edge, about three a night at a fair price.
+Bets that only beat the *sportsbooks'* middle value lost money, which is why the app uses Novig first. Betting every Over blindly
+lost about 7%; every Under about 4%. Two weeks is a small sample, so treat this as encouraging, not proven.
 
-**9. The record.** Strategy Results logs every pick at the default settings and grades it from the NHL box score. **Beat the Close**
-compares the price you got with the fair chance just before the game. Staying above zero there is the earliest sign the picks are real.
+**9. The record.** Strategy Results logs every single at the default settings, plus 2-leg and 3-leg parlays and each night's top
+Safest 6-leg and 8-leg shots slate, and grades them from the NHL box score. **Beat the Close** compares the price taken with the
+fair chance just before the game. Staying above zero there is the earliest sign the picks are real.
+
+**10. Orders.** Only the account owner can place ProphetX orders, behind the Admin PIN. Sportsbook bets are always placed by hand.
 """)
 
 with st.sidebar:
