@@ -96,14 +96,17 @@ def main():
                     for o in m.get("outcomes") or []:
                         rows.append([day.isoformat(), e.get("commence_time"), e.get("home_team"), e.get("away_team"), (snap or {}).get("timestamp"),
                                      bm.get("key"), m.get("key"), o.get("description"), o.get("name"), o.get("point"), o.get("price")])
-        if complete:      # only a finished day is saved, so a half-pulled day is redone rather than left short
+        if not complete:
+            # A half-pulled day is kept under another name (so the prices paid for aren't lost) and redone in full next time.
+            path = os.path.join(OUT, f"partial_{day.isoformat()}.csv.gz")
+        if rows or complete:
             with gzip.open(path, "wt", newline="", encoding="utf-8") as f:
                 w = csv.writer(f)
                 w.writerow(COLS)
                 w.writerows(rows)
-            print(f"{day}: {len(events)} games, {len(rows)} prices | credits used so far {spent} | left on the account {left}")
+            print(f"{day}: {len(events)} games, {len(rows)} prices{'' if complete else ' (part of the day)'} | credits used so far {spent} | left on the account {left}")
             sys.stdout.flush()
-        else:
+        if not complete:
             break
         day += timedelta(days=1)
     print(f"Stopped at {day}. Games pulled this run: {games_done}. Credits used this run: {spent} (budget {budget}). Left on the account: {left}.")
