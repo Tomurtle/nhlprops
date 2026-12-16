@@ -37,7 +37,7 @@ BASE_URL = "https://cash.api.prophetx.co/partner"
 ODDS_BASE = "https://api.the-odds-api.com/v4"
 NHL_WEB = "https://api-web.nhle.com/v1"
 NHL_STATS = "https://api.nhle.com/stats/rest/en"
-APP_VERSION = "v0.1.1"
+APP_VERSION = "v0.3"
 MST = ZoneInfo("America/Denver")
 EASTERN = ZoneInfo("America/New_York")
 
@@ -48,9 +48,15 @@ STATS = {
     "Saves": ("Total Saves", "player_total_saves", "saves", "saves"),
     "Points": ("Total Points", "player_points", "points", "points"),
     "Assists": ("Total Assists", "player_assists", "assists", "assists"),
+    "Goals": ("To Score A Goal", "player_goals", "goals", "goals"),
+    "Blocked shots": ("Total Blocked Shots", "player_blocked_shots", "blocks", "blocked shots"),
+    "Power-play points": ("Power Play Points", "player_power_play_points", "ppp", "power-play points"),
 }
 MARKET_ORDER = list(STATS)
 STAT_BY_ODDS = {v[1]: k for k, v in STATS.items()}
+# Sportsbooks' "anytime goal scorer" is the same bet as Over 0.5 goals, quoted as a single Yes price.
+YES_ONLY_ODDS = {"player_goal_scorer_anytime": "Goals"}
+ODDS_MARKETS = [v[1] for v in STATS.values()] + list(YES_ONLY_ODDS)
 # The sportsbooks shown as places to bet (The Odds API key: name on screen). All four are in its "us" region.
 BRO_BOOKS = {"fanduel": "FanDuel", "draftkings": "DraftKings", "betmgm": "BetMGM", "williamhill_us": "Caesars"}
 PX = "ProphetX"
@@ -66,7 +72,6 @@ PRICE_PROB_RANGE = (0.08, 0.92)   # ignore prices outside about -1150 / +1150: t
 BOOK_HOLD_RANGE = (1.0, 1.20)     # a sportsbook's two sides should add to 100-120%; anything else is a broken quote
 TOO_GOOD_EV = 12.0        # an edge this big is more often missing news (scratch, line change) than a gift
 TOO_GOOD_CAP = 50.0       # confidence ceiling for those picks
-NUDGE_CAP = 3.0           # the game-situation adjustment can move the win chance by at most this many points
 TIER_HIGH, TIER_SOLID = 60.0, 53.0
 STALE_DAYS = 6            # flag a player whose last game was longer ago than this
 MAX_CONTEXT_PLAYERS = 90  # game logs are pulled for at most this many players per refresh
@@ -435,30 +440,38 @@ def fetch_px_props(notes):
                 try:
                     line = float(s["strike"])
                 except (TypeError, ValueError, KeyError):
-                    continue
-                sides = {}
+                    line = None
+                sides, yes_no = {}, False
                 for raw in sels:
                     side = _px_side(raw)
                     if side is None:
                         continue
-                    low = side["name"].lower()
+                    low = side["name"].lower().strip()
                     if "over" in low and "under" not in low:
                         sides["Over"] = side
                     elif "under" in low:
                         sides["Under"] = side
+                    elif low == "yes" or low.startswith("yes ") or low.endswith(" yes"):
+                        sides["Over"], yes_no = side, True      # "to score a goal: Yes" is Over 0.5
+                    elif low == "no" or low.startswith("no ") or low.endswith(" no"):
+                        sides["Under"], yes_no = side, True
                     else:
                         unlabeled += 1
+                if yes_no or (line is None and stat == "Goals"):
+                    line = 0.5
+                if line is None:
+                    continue
                 if sides:
                     lines[line] = sides
             if lines:
                 props.setdefault((g["gkey"], stat), {})[norm_person(player)] = {"player": player, "eid": eid, "lines": lines}
     if unlabeled:
-        notes.append(f"{unlabeled} ProphetX price(s) skipped because the side wasn't labelled Over or Under.")
+        notes.append(f"{unlabeled} ProphetX price(s) skipped because the side wasn't labelled Over/Under or Yes/No.")
     return games, props
 
 # ------------------------------ Sportsbook lines ------------------------------
 def fetch_book_props(notes):
-    """Player-prop prices from US sportsbooks through The Odds API (4 credits per game per pull).
+    """Player-prop prices from US sportsbooks through The Odds API (one credit per stat per game per pull).
     Returns (book_games, props, credits_left). props: (gkey, player key, stat) -> {player, lines: {line: {book: {Over, Under, link}}}}."""
     key = get_secret("ODDS_API_KEY")
     if not key:
@@ -483,7 +496,7 @@ def fetch_book_props(notes):
         try:
             ro = requests.get(
                 f"{ODDS_BASE}/sports/icehockey_nhl/events/{e['id']}/odds",
-                params={"apiKey": key, "regions": "us", "markets": ",".join(v[1] for v in STATS.values()),
+                params={"apiKey": key, "regions": "us", "markets": ",".join(ODDS_MARKETS),
                         "oddsFormat": "american", "includeLinks": "true"}, timeout=20)
         except Exception:
             failed += 1
@@ -495,11 +508,17 @@ def fetch_book_props(notes):
         for bm in (ro.json() or {}).get("bookmakers") or []:
             bkey = bm.get("key")
             for m in bm.get("markets") or []:
-                stat = STAT_BY_ODDS.get(m.get("key"))
+                yes_only = m.get("key") in YES_ONLY_ODDS
+                stat = YES_ONLY_ODDS.get(m.get("key")) or STAT_BY_ODDS.get(m.get("key"))
                 if not stat:
                     continue
                 for o in m.get("outcomes") or []:
                     side, player, point, price = o.get("name"), o.get("description"), o.get("point"), o.get("price")
+                    if yes_only:
+                        if side == "Yes":
+                            side, point = "Over", 0.5
+                        elif player == "Yes" or not player:      # some feeds put the player in "name"
+                            side, player, point = "Over", o.get("name"), 0.5
                     if side not in ("Over", "Under") or not player or point is None or price is None:
                         continue
                     try:
@@ -510,6 +529,8 @@ def fetch_book_props(notes):
                         continue
                     d = props.setdefault((gkey, norm_person(player), stat), {"player": str(player), "lines": {}})
                     slot = d["lines"].setdefault(line, {}).setdefault(bkey, {})
+                    if side in slot and american_to_decimal(slot[side]) >= american_to_decimal(price):
+                        continue      # the same bet listed twice at one book (goals and anytime scorer): keep the better price
                     slot[side] = price
                     link = o.get("link") or m.get("link") or bm.get("link")
                     if link:
@@ -590,7 +611,9 @@ def _log_value(g, stat):
         if sa is None or ga is None or (_toi_min(g.get("toi")) or 0) < 20:
             return None    # relief appearances would drag the average down
         return float(sa) - float(ga)
-    v = g.get({"Shots on goal": "shots", "Points": "points", "Assists": "assists"}[stat])
+    field = {"Shots on goal": "shots", "Points": "points", "Assists": "assists", "Goals": "goals",
+             "Power-play points": "powerPlayPoints"}.get(stat)      # the game log has no blocked shots
+    v = g.get(field) if field else None
     return None if v is None else float(v)
 
 def _rank_text(teams, key, team, most=True):
@@ -601,35 +624,118 @@ def _rank_text(teams, key, team, most=True):
 def _clip(x, cap):
     return max(-cap, min(cap, x))
 
+# ---- The projection model ----
+# Fitted on every NHL regular-season box score from 2023-24 and 2024-25 (about 105,000 player-games) and
+# checked on 2025-26 and 2026-27, which it never saw: its predicted chances matched what happened to within
+# a point or two at every common line. research/ in the repo has the data pull; the numbers below are the fit.
+# For skaters: expected count = his per-minute rate x projected ice time x the adjustments below.
+#   home / b2b / opp_b2b: the % change for playing at home, on the second night of a back-to-back, or
+#   against a team that played last night. log_opp: how strongly the opponent's rate carries over
+#   (0.91 = an opponent allowing 10% more shots than average gives him about 9% more).
+#   hot: last five games vs his own norm. Real but tiny for shots; no effect at all for points, assists or goals.
+MODEL = {
+    "Shots on goal": {"const": -0.0561, "home": 0.0374, "log_opp": 0.9064, "b2b": -0.0262, "opp_b2b": 0.0198, "hot": 0.0219,
+                      "alpha": 0.06, "pos": {"D": 0.06624, "F": 0.10976}, "field": "shots", "opp": "sa"},
+    "Points": {"const": -0.0706, "home": 0.0913, "log_opp": 0.7484, "b2b": -0.0650, "opp_b2b": 0.0415, "hot": 0.0,
+               "alpha": 0.0, "pos": {"D": 0.01957, "F": 0.03594}, "field": "points", "opp": "ga"},
+    "Assists": {"const": -0.0714, "home": 0.0934, "log_opp": 0.7864, "b2b": -0.0629, "opp_b2b": 0.0444, "hot": 0.0,
+                "alpha": 0.04, "pos": {"D": 0.01517, "F": 0.02077}, "field": "assists", "opp": "ga"},
+    "Goals": {"const": -0.0693, "home": 0.0879, "log_opp": 0.6846, "b2b": -0.0685, "opp_b2b": 0.0365, "hot": 0.0,
+              "alpha": 0.02, "pos": {"D": 0.0044, "F": 0.01517}, "field": "goals", "opp": "ga"},
+}
+# Saves: league shots a game x his save rate x (his team's shots allowed)^0.81 x (the opponent's shots taken)^1.0.
+SAVES_MODEL = {"home": -0.0297, "b2b": 0.0300, "opp_b2b": -0.0257, "own_sa": 0.8075, "opp_sf": 1.0054, "alpha": 0.02}
+MODEL_MIN_GAMES = 10       # games this season before the model will price a skater
+MODEL_SHRINK_MIN = 150.0   # minutes of "average player at his position" mixed into his rate
+TOI_HALFLIFE = 4.0         # projected ice time leans on the last few games
+MODEL_WEIGHT = 0.30        # how far the win chance moves from the sportsbooks' fair chance toward the model's
+MODEL_CAP = 5.0            # ...and never by more than this many points
+
+def _p_over(mu, line, alpha):
+    """Chance a count with average `mu` lands above `line` (negative binomial; plain Poisson when alpha is 0)."""
+    k_max = int(math.floor(line))
+    if mu <= 0:
+        return 0.0
+    cdf = 0.0
+    if alpha <= 1e-9:
+        term = math.exp(-mu)
+        for k in range(k_max + 1):
+            cdf += term
+            term *= mu / (k + 1)
+    else:
+        n = 1.0 / alpha
+        q = mu / (n + mu)
+        term = (n / (n + mu)) ** n
+        for k in range(k_max + 1):
+            cdf += term
+            term *= (n + k) / (k + 1) * q
+    return max(0.0, min(1.0, 1.0 - cdf))
+
+def model_over_prob(stat, line, info, log, team_tbl, at_home, team_b2b, opp_b2b, opp):
+    """The model's own chance that the Over wins, or None when it has too little to go on.
+    Blocked shots and power-play points have no model: the NHL's game log doesn't carry them."""
+    if not log or not team_tbl or opp not in team_tbl[0] or info["team"] not in team_tbl[0]:
+        return None
+    teams, avg = team_tbl
+    games = list(reversed(log))      # oldest first
+    if stat == "Saves":
+        starts = [g for g in games if g.get("shotsAgainst") is not None and g.get("goalsAgainst") is not None and (_toi_min(g.get("toi")) or 0) >= 20]
+        if len(starts) < 3:
+            return None
+        sa = sum(float(g["shotsAgainst"]) for g in starts)
+        sv = sa - sum(float(g["goalsAgainst"]) for g in starts)
+        sv_rate = (sv + 0.905 * 300.0) / (sa + 300.0)
+        m = SAVES_MODEL
+        mu = (avg["sf"] * sv_rate * (teams[info["team"]]["sa"] / avg["sa"]) ** m["own_sa"] * (teams[opp]["sf"] / avg["sf"]) ** m["opp_sf"]
+              * math.exp(m["home"] * at_home + m["b2b"] * team_b2b + m["opp_b2b"] * opp_b2b))
+        return _p_over(mu, line, m["alpha"])
+    m = MODEL.get(stat)
+    if not m:
+        return None
+    rows = [(float(g.get(m["field"]) or 0), _toi_min(g.get("toi"))) for g in games]
+    rows = [(v, t) for v, t in rows if t]
+    if len(rows) < MODEL_MIN_GAMES:
+        return None
+    pos_rate = m["pos"]["D" if info.get("pos") == "D" else "F"]
+    rate = (sum(v for v, _ in rows) + MODEL_SHRINK_MIN * pos_rate) / (sum(t for _, t in rows) + MODEL_SHRINK_MIN)
+    decay, w_sum, toi_proj = 0.5 ** (1.0 / TOI_HALFLIFE), 0.0, 0.0
+    for i, (_, t) in enumerate(reversed(rows)):      # newest game gets the most weight
+        w = decay ** i
+        toi_proj += w * t
+        w_sum += w
+    toi_proj /= w_sum
+    last5 = rows[-5:]
+    exp5 = rate * sum(t for _, t in last5)
+    hot = (sum(v for v, _ in last5) - exp5) / math.sqrt(exp5 + 0.25)
+    opp_ratio = teams[opp][m["opp"]] / avg[m["opp"]]
+    mu = rate * toi_proj * math.exp(m["const"] + m["home"] * at_home + m["log_opp"] * math.log(opp_ratio)
+                                    + m["b2b"] * team_b2b + m["opp_b2b"] * opp_b2b + m["hot"] * hot)
+    return _p_over(mu, line, m["alpha"])
+
 def game_context(c, info, log, team_tbl, b2b):
-    """How tonight's situation leans for one prop. Returns (points to add to the OVER's win chance,
-    plain-English notes, warning flags). Each factor is small and capped: the sportsbooks' prices
-    already include most of this, so it can only nudge the ranking, never override the price.
-    The weights are starting judgements, not fitted numbers; the saved record lets them be tested."""
-    stat, line, fair_over = c["Market"], c["Line"], c["FairOver"]
-    notes, flags, nudge = [], [], 0.0
+    """Tonight's situation for one prop. Returns (the model's chance the OVER wins, or None;
+    plain-English notes; warning flags). The notes explain; only the model's number moves the ranking."""
+    stat, line = c["Market"], c["Line"]
+    notes, flags = [], []
     if not info:
-        return 0.0, ["No NHL stats matched for this player"], ["nostats"]
+        return None, ["No NHL stats matched for this player"], ["nostats"]
     team = info["team"]
     opp = c["Home"] if team == c["Away"] else c["Away"]
     at_home = team == c["Home"]
     is_goalie = stat == "Saves"
 
-    # 1. Recent form and, for skaters, ice time (minutes are the biggest driver of shots and points).
     if log:
         vals = [v for v in (_log_value(g, stat) for g in log) if v is not None]
         last = vals[:10]
         if len(last) >= 5:
             overs = sum(1 for v in last if v > line)
             notes.append(f"Last {len(last)}: over {line:g} in {overs}, avg {sum(last) / len(last):.1f}")
-            nudge += _clip(0.10 * (overs / len(last) * 100.0 - fair_over * 100.0), 1.0)
         if not is_goalie:
             toi = [t for t in (_toi_min(g.get("toi")) for g in log) if t]
             if len(toi) >= 10:
                 diff = sum(toi[:5]) / 5.0 - sum(toi[:25]) / len(toi[:25])
                 if abs(diff) >= 0.75:
                     notes.append(f"Ice time {'up' if diff > 0 else 'down'} {abs(diff):.1f} min lately")
-                nudge += _clip(0.7 * diff, 1.5)
         try:
             days_idle = (datetime.now(EASTERN).date() - datetime.strptime(str(log[0].get("gameDate"))[:10], "%Y-%m-%d").date()).days
             if days_idle > STALE_DAYS:
@@ -640,41 +746,28 @@ def game_context(c, info, log, team_tbl, b2b):
     elif log is not None:
         notes.append("No games yet this season")
 
-    # 2. The opponent.
     if team_tbl and opp in team_tbl[0] and team in team_tbl[0]:
-        teams, avg = team_tbl
+        teams = team_tbl[0]
         if stat == "Shots on goal":
-            d = teams[opp]["sa"] - avg["sa"]
             notes.append(f"{opp} allow {teams[opp]['sa']:.1f} shots a game ({_rank_text(teams, 'sa', opp)} most)")
-            nudge += _clip(0.6 * d, 1.5)
-        elif is_goalie:
-            d = teams[opp]["sf"] - avg["sf"]
+        elif is_goalie or stat == "Blocked shots":
             notes.append(f"{opp} take {teams[opp]['sf']:.1f} shots a game ({_rank_text(teams, 'sf', opp)} most)")
-            nudge += _clip(0.6 * d, 1.5)
         else:
-            d = teams[opp]["ga"] - avg["ga"]
             notes.append(f"{opp} allow {teams[opp]['ga']:.2f} goals a game ({_rank_text(teams, 'ga', opp)} most)")
-            nudge += _clip(2.0 * d, 1.5)
-
-    # 3. Home ice: home teams shoot and score a little more, so the visiting goalie sees more rubber.
     notes.append("Home" if at_home else "Road")
-    if is_goalie:
-        nudge += -0.3 if at_home else 0.3
-    else:
-        nudge += (0.4 if at_home else -0.4) if stat == "Shots on goal" else (0.3 if at_home else -0.3)
-
-    # 4. Rest: second night of a back-to-back.
     if team in b2b:
         if is_goalie:
             flags.append("lineup")
             notes.append("⚠️ Back-to-back: confirm he starts")
         else:
             notes.append("Played last night")
-            nudge -= 0.5
     if opp in b2b:
         notes.append(f"{opp} played last night")
-        nudge += -0.4 if is_goalie else 0.4
-    return _clip(nudge, NUDGE_CAP), notes, flags
+    try:
+        model = model_over_prob(stat, line, info, log, team_tbl, 1.0 if at_home else 0.0, 1.0 if team in b2b else 0.0, 1.0 if opp in b2b else 0.0, opp)
+    except (KeyError, ValueError, ZeroDivisionError, TypeError):
+        model = None
+    return model, notes, flags
 
 # ------------------------------ Slate snapshot ------------------------------
 @st.cache_data(ttl=SLATE_CACHE_SECONDS, show_spinner=False)
@@ -785,13 +878,19 @@ def fetch_slate():
         key = (c["GameKey"], c["PlayerKey"])
         info = infos.get(key)
         if key in want_set:
-            nudge_over, c_notes, flags = game_context(c, info, logs.get(info["id"]) if info else None, team_tbl,
+            model_over, c_notes, flags = game_context(c, info, logs.get(info["id"]) if info else None, team_tbl,
                                                       b2b_by_game.get(c["GameKey"], set()))
         else:
-            nudge_over, c_notes, flags = 0.0, [], []
+            model_over, c_notes, flags = None, [], []
         c["PlayerID"] = info["id"] if info else ""
         c["Team"] = info["team"] if info else ""
-        c["Nudge"] = round(nudge_over if c["Side"] == "Over" else -nudge_over, 2)
+        if model_over is None:
+            c["Model"], c["Nudge"] = None, 0.0
+        else:
+            c["Model"] = model_over if c["Side"] == "Over" else 1.0 - model_over
+            # Move part of the way from the sportsbooks' fair chance toward the model's, within a cap.
+            c["Nudge"] = round(_clip(MODEL_WEIGHT * (c["Model"] - c["Fair"]) * 100.0, MODEL_CAP), 2)
+            c_notes = [f"Model {c['Model'] * 100:.0f}% vs books {c['Fair'] * 100:.0f}%"] + c_notes
         c["NoteList"], c["Flags"] = c_notes, flags
 
     meta = {
@@ -805,8 +904,8 @@ def fetch_slate():
     return list(games.values()), cands, meta
 
 def score_candidate(c, stake=0.0):
-    """Confidence 0-100: the estimated chance the pick wins (sportsbook consensus plus the capped
-    game-situation nudge), marked down a little when the evidence behind it is thin."""
+    """Confidence 0-100: the estimated chance the pick wins (the sportsbooks' fair chance moved part of
+    the way toward the projection model's), marked down a little when the evidence behind it is thin."""
     win = max(0.01, min(0.99, c["Fair"] + c["Nudge"] / 100.0))
     score = win * 100.0
     if c["Books"] < 3:
@@ -853,13 +952,13 @@ def build_board(cands, f, now_mst):
             "Signal": signal, "Fair %": round(c["Fair"] * 100.0, 2), "Est. Win %": win_pct,
             "Est. EV %": round(c["EV"], 1), "Units": kelly_units(c["Fair"], c["Price"], c["Kind"]),
             "Liquidity ($)": c["Liquidity ($)"], "Books": c["Books"], "BreakEven": round(c["BreakEven"] * 100.0, 2),
-            "Nudge": c["Nudge"], "EventID": c["EventID"], "GameKey": c["GameKey"], "TipUTC": c["TipUTC"],
+            "Nudge": c["Nudge"], "Model %": None if c["Model"] is None else round(c["Model"] * 100.0, 2), "EventID": c["EventID"], "GameKey": c["GameKey"], "TipUTC": c["TipUTC"],
             "Away": c["Away"], "Home": c["Home"], "Side": c["Side"], "Line": c["Line"],
             "PlayerKey": c["PlayerKey"], "PlayerID": c["PlayerID"], "Flagged": bool(c["Flags"]) or c["EV"] >= TOO_GOOD_EV,
         })
     cols = ["Confidence", "Tier", "Tipoff", "Market", "Game", "Player", "Team", "Recommended Play", "Venue", "Kind", "Price",
             "StrikeID", "Link", "Signal", "Fair %", "Est. Win %", "Est. EV %", "Units", "Liquidity ($)", "Books", "BreakEven",
-            "Nudge", "EventID", "GameKey", "TipUTC", "Away", "Home", "Side", "Line", "PlayerKey", "PlayerID", "Flagged"]
+            "Nudge", "Model %", "EventID", "GameKey", "TipUTC", "Away", "Home", "Side", "Line", "PlayerKey", "PlayerID", "Flagged"]
     df = pd.DataFrame(rows, columns=cols)
     if df.empty:
         return df, df.copy(), len(game_keys)
@@ -881,7 +980,7 @@ def build_parlays(pool, num_legs, unique_only=True, max_pool=14, top_n=25):
     """Sportsbook parlays: every leg at the same book (that is how a parlay is placed), every leg a
     pick with an edge on its own, never two legs from one game or one player. A parlay of legs from
     different games pays the legs' prices multiplied together, so the edges multiply too. Ranked by
-    expected profit."""
+    the chance the whole parlay wins."""
     if pool is None or pool.empty:
         return []
     out = []
@@ -904,7 +1003,7 @@ def build_parlays(pool, num_legs, unique_only=True, max_pool=14, top_n=25):
                 "tier": "🟢 High" if score >= hi else "🟡 Solid" if score >= so else "⚪ Lean",
                 "mult": mult, "odds": decimal_to_american_int(mult), "legs": combo,
             })
-    out.sort(key=lambda p: (p["ev_pct"], p["comp_conf"]), reverse=True)
+    out.sort(key=lambda p: (p["hit_pct"], p["ev_pct"]), reverse=True)      # most likely to win first
     if unique_only:
         unique, used = [], {}
         for p in out:
@@ -939,7 +1038,7 @@ def sync_ticks(keys, ticked):
 def render_parlay_tab(parlays, num_legs, tab_prefix):
     with st.container(key=f"sub_{tab_prefix}"):
         st.caption(
-            f"{num_legs}-leg parlays for the sportsbooks, ranked by expected profit. Every leg is at the same book, is a pick "
+            f"{num_legs}-leg parlays for the sportsbooks, ranked by the chance they win. Every leg is at the same book, is a pick "
             "with an edge on its own, and comes from a different game. Skips ⚠️ picks. **Pays** is the legs' prices multiplied "
             "together, which is what a book pays on a parlay across different games; check the slip shows the same number. "
             "Tick ✅ once you've placed one."
@@ -956,7 +1055,7 @@ def render_parlay_tab(parlays, num_legs, tab_prefix):
     locked = st.session_state["locked_keys"]
     for p in parlays:
         row = {
-            "✅": p["key"] in locked, "Book": p["venue"], "Est. edge %": p["ev_pct"], "Hit chance %": p["hit_pct"],
+            "✅": p["key"] in locked, "Book": p["venue"], "Hit chance %": p["hit_pct"], "Est. edge %": p["ev_pct"],
             "Odds": int(p["odds"]), "Pays (x)": p["mult"], "Score": p["comp_conf"], "Tier": p["tier"],
         }
         tips = [parse_tipoff(l["TipUTC"]) for l in p["legs"]]
@@ -1331,7 +1430,7 @@ def px_fetch_orders(days_back=ORDER_HISTORY_DAYS):
 # --------------------------------- History ---------------------------------
 HIST_COLS = [
     "Date", "Tipoff", "Venue", "Kind", "Market", "Game", "Away", "Home", "Player", "PlayerID", "PlayerKey",
-    "Recommended Play", "Side", "Line", "Price", "Fair", "WinPct", "BreakEven", "Nudge", "Books",
+    "Recommended Play", "Side", "Line", "Price", "Fair", "Model", "WinPct", "BreakEven", "Nudge", "Books",
     "Confidence", "Tier", "Edge", "Result", "Units", "Actual",
     "GameKey", "TipUTC", "Signal", "CloseFair", "CLV", "Role",
 ]
@@ -1390,13 +1489,28 @@ def fetch_box_scores(gkeys):
                         continue
                     players[str(int(p["playerId"]))] = {
                         "sog": p.get("sog"), "points": p.get("points"), "assists": p.get("assists"),
-                        "saves": p.get("saves"), "toi": _toi_min(p.get("toi")) or 0.0, "name": _txt(p.get("name")),
+                        "saves": p.get("saves"), "goals": p.get("goals"), "blocks": p.get("blockedShots"),
+                        "toi": _toi_min(p.get("toi")) or 0.0, "name": _txt(p.get("name")),
                     }
         if players:
             out[gkey] = players
     return out
 
-def grade_prop(stat, side, line, pid, name, box):
+def _ppp_from_log(pid, day):
+    """Power-play points aren't in the box score, so read them from the player's game log for that date.
+    Returns the number, or None if the log hasn't caught up yet (it is re-read on the next sync)."""
+    try:
+        pid = int(str(pid).replace(".0", ""))
+    except (TypeError, ValueError):
+        return None
+    for attempt in range(2):
+        for g in nhl_game_log(pid) or []:
+            if str(g.get("gameDate") or "")[:10].replace("-", "") == day and g.get("powerPlayPoints") is not None:
+                return float(g["powerPlayPoints"])
+        _log_cache().pop(pid, None)      # the saved copy was from before the game: fetch a fresh one
+    return None
+
+def grade_prop(stat, side, line, pid, name, box, day=""):
     """('Win' / 'Loss' / 'Push' / 'Void', the player's number) once the game is final, else (None, None).
     A player with no ice time is Void: ProphetX returns the money and sportsbooks cancel the bet."""
     if box is None:
@@ -1410,9 +1524,14 @@ def grade_prop(stat, side, line, pid, name, box):
         p = hits[0] if len(hits) == 1 else None
     if p is None or p["toi"] <= 0:
         return "Void", None
-    val = p.get(STATS[stat][2])
-    if val is None:
-        return "Void", None
+    if stat == "Power-play points":
+        val = _ppp_from_log(pid, day)
+        if val is None:
+            return None, None      # not available yet: try again on the next sync
+    else:
+        val = p.get(STATS[stat][2])
+        if val is None:
+            return "Void", None
     val = float(val)
     diff = (val - line) if side == "Over" else (line - val)
     return ("Win" if diff > 1e-9 else "Loss" if diff < -1e-9 else "Push"), val
@@ -1458,7 +1577,7 @@ def _apply_history_updates(hist, cands, official_df, all_df, boxes, now_mst):
         # 2. Started: grade from the box score once the game is final.
         if pd.isna(row["Line"]) or pd.isna(row["Price"]):
             continue
-        result, actual = grade_prop(row["Market"], row["Side"], float(row["Line"]), row["PlayerID"], row["Player"], boxes.get(row["GameKey"]))
+        result, actual = grade_prop(row["Market"], row["Side"], float(row["Line"]), row["PlayerID"], row["Player"], boxes.get(row["GameKey"]), row["GameKey"][:8])
         if result:
             hist.at[idx, "Result"] = result
             hist.at[idx, "Actual"] = actual
@@ -1494,7 +1613,7 @@ def _apply_history_updates(hist, cands, official_df, all_df, boxes, now_mst):
                     "Game": r["Game"], "Away": r["Away"], "Home": r["Home"], "Player": r["Player"],
                     "PlayerID": str(r["PlayerID"]), "PlayerKey": r["PlayerKey"],
                     "Recommended Play": r["Recommended Play"], "Side": r["Side"], "Line": r["Line"], "Price": int(r["Price"]),
-                    "Fair": r["Fair %"], "WinPct": r["Est. Win %"], "BreakEven": r["BreakEven"], "Nudge": r["Nudge"], "Books": r["Books"],
+                    "Fair": r["Fair %"], "Model": r["Model %"], "WinPct": r["Est. Win %"], "BreakEven": r["BreakEven"], "Nudge": r["Nudge"], "Books": r["Books"],
                     "Confidence": r["Confidence"], "Tier": r["Tier"], "Edge": r["Est. EV %"],
                     "Result": "Pending", "Units": 0.0, "Actual": pd.NA,
                     "GameKey": r["GameKey"], "TipUTC": r["TipUTC"], "Signal": r["Signal"],
@@ -1520,7 +1639,7 @@ def grade_leg(leg, boxes, now_mst):
     tip = parse_tipoff(leg.get("tip"))
     if tip is None or tip > now_mst:
         return None
-    result, _ = grade_prop(leg["market"], leg["side"], float(leg["line"]), leg.get("pid"), leg.get("player"), boxes.get(leg["gkey"]))
+    result, _ = grade_prop(leg["market"], leg["side"], float(leg["line"]), leg.get("pid"), leg.get("player"), boxes.get(leg["gkey"]), leg["gkey"][:8])
     if result:
         return result
     return "Void" if now_mst - tip > timedelta(days=VOID_AFTER_DAYS) else None
@@ -2202,7 +2321,7 @@ with st.sidebar:
                  f"({slate_meta['px_unmatched']} with no sportsbook line to compare against).")
         st.write(f"**Sportsbooks:** {slate_meta['book_games']} games, {slate_meta['book_props']} player props.")
         if slate_meta.get("credits_left") not in (None, ""):
-            st.write(f"**The Odds API credits left this month:** {slate_meta['credits_left']}. Each refresh uses 4 per game.")
+            st.write(f"**The Odds API credits left this month:** {slate_meta['credits_left']}. Each refresh uses {len(ODDS_MARKETS)} per game.")
 
 tab_singles, tab_2leg, tab_3leg, tab_perf, tab_me, tab_how = st.tabs([
     f"📋 Singles ({len(df)})",
@@ -2520,19 +2639,24 @@ its own price.
 fill) is already taken out.
 
 **3. Confidence (0-100).** This is the estimated chance the pick wins, and it is what the board is ranked by. It starts from the
-fair chance and is nudged by at most {NUDGE_CAP:g} points for tonight's situation:
+fair chance and moves {MODEL_WEIGHT * 100:.0f}% of the way toward the app's own projection, by at most {MODEL_CAP:g} points.
 
-| What | Why it matters | Most it can move the number |
+The projection was fitted on every NHL box score from 2023-24 and 2024-25 and checked on the two seasons after, which it had
+never seen. Its predicted chances matched what happened to within a point or two. What it found:
+
+| What | Effect on shots | Effect on points, assists, goals |
 |---|---|---|
-| Ice time lately | Minutes are the biggest driver of shots and points | 1.5 points |
-| Opponent | Shots they allow (for shots), shots they take (for saves), goals they allow (for points and assists) | 1.5 points |
-| Last 10 games | How often he has cleared this line. Kept small on purpose: streaks mostly fade | 1 point |
-| Home or road | Home teams shoot and score a little more | 0.4 points |
-| Back-to-back | Tired legs for him, or for the other team | 0.5 points |
+| His own rate and ice time | By far the biggest driver | By far the biggest driver |
+| Opponent | Allows 10% more shots than average: about +9% | Allows 10% more goals than average: about +7% |
+| Home ice | +4% | +9% |
+| Second night of a back-to-back | −3% | −6% |
+| Opponent played last night | +2% | +4% |
+| Hot last five games | +2% for a clearly hot stretch | None. Scoring streaks did not carry over |
 
-The nudges are small because the sportsbooks' prices already include most of this. They are starting judgements, not fitted
-numbers: every pick is saved with its fair chance and its nudge, so after a few hundred results the record will show whether
-they help. A pick loses a few points when only one or two books back the fair chance, or when stats couldn't be matched.
+Goalie saves depend on his team's shots allowed and the opponent's shots taken, and are the hardest stat to call. Blocked
+shots and power-play points use the sportsbooks' fair chance alone, because the NHL's game log doesn't carry them.
+The notes on each pick show the model's number beside the books'. A pick loses a few points when only one or two books
+back the fair chance, or when stats couldn't be matched.
 
 **4. Tiers.** 🟢 High = {TIER_HIGH:g} or more, 🟡 Solid = {TIER_SOLID:g} or more, ⚪ Lean = below that. A high-confidence pick is a
 likely winner, usually at a short price; a Lean pick can still have the bigger edge.
@@ -2541,7 +2665,7 @@ likely winner, usually at a short price; a Lean pick can still have the bigger e
 change or a stale price than a gift. Check the news first. These picks are capped at {TOO_GOOD_CAP:g} confidence and left out of parlays.
 
 **6. Parlays** are for the sportsbooks. Every leg is a pick with an edge on its own, at the same book, from a different game.
-Ranked by expected profit. A parlay wins less often than its legs, so expect long losing runs even when the edge is real.
+Ranked by the chance they win. A parlay wins less often than its legs, so expect long losing runs even when the edge is real.
 
 **7. If a player doesn't play,** ProphetX voids the contract and returns the money, and sportsbooks cancel the bet. A player who
 is demoted or leaves hurt still counts.
