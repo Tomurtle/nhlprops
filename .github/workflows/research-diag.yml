@@ -1,0 +1,43 @@
+name: "Research: board check"
+
+# Read-only. Runs the app's slate and board code on the live feeds and saves a count of what passes
+# each filter to research/diag/latest.md. Runs only when research/diag_trigger.txt changes, or by hand.
+on:
+  push:
+    paths:
+      - research/diag_trigger.txt
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: research-diag
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q -r requirements.txt
+      - name: Run the check
+        env:
+          ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
+          PROPHETX_ACCESS_KEY: ${{ secrets.PROPHETX_ACCESS_KEY }}
+          PROPHETX_SECRET_KEY: ${{ secrets.PROPHETX_SECRET_KEY }}
+          NHL_TOURNAMENT_ID: ${{ secrets.NHL_TOURNAMENT_ID }}
+        run: python3 research/diag_board.py > /dev/null
+      - name: Save the result
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add research/diag || true
+          git commit -m "Board check result" || echo "nothing new"
+          git pull --rebase
+          git push
