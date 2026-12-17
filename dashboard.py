@@ -22,7 +22,7 @@ from rapidfuzz import process, fuzz
 
 load_dotenv()
 
-APP_TITLE = "Tomurtle's NHL Puck Props"
+APP_TITLE = "Tomurtle's NHL Puck Parlays"
 # Logo: logo.png sits next to this file in the repo. If it is ever missing the app still runs.
 LOGO_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logo.png")
 try:
@@ -37,7 +37,7 @@ BASE_URL = "https://cash.api.prophetx.co/partner"
 ODDS_BASE = "https://api.the-odds-api.com/v4"
 NHL_WEB = "https://api-web.nhle.com/v1"
 NHL_STATS = "https://api.nhle.com/stats/rest/en"
-APP_VERSION = "v1.1"
+APP_VERSION = "v1.1.1"
 MST = ZoneInfo("America/Denver")
 EASTERN = ZoneInfo("America/New_York")
 
@@ -2218,7 +2218,7 @@ ORDER_ICON = "data:image/svg+xml;base64," + base64.b64encode((
 LIMIT_ICON = "data:image/svg+xml;base64," + base64.b64encode((
     "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'><rect x='4' y='4' width='40' height='40' rx='11' fill='#ffffff' stroke='" + TURTLE_GREEN + "' stroke-width='4'/>"
     "<text x='24' y='30' font-family='Arial,Helvetica,sans-serif' font-size='15' font-weight='700' text-anchor='middle' fill='#b35400'>LMT</text></svg>").encode()).decode()
-HEADER_REM = 6.5   # height of the pinned title + stats block on wide screens
+HEADER_REM = 8.8   # height of the pinned title + stats block on wide screens
 st.markdown("""
 <style>
   .block-container, [data-testid="stMainBlockContainer"] {padding: 0 1.6rem 1.5rem 1.6rem !important; max-width: 100% !important;}
@@ -2232,7 +2232,7 @@ st.markdown("""
   .st-key-tm_header > * {flex-shrink: 0 !important;}
   .st-key-tm_header [data-testid="stMarkdownContainer"] {margin-bottom: 0 !important;}
   .tm-title {display:flex; align-items:center; gap:12px; margin:0; padding:0; font-size:1.75rem; font-weight:700; line-height:1.15;}
-  .tm-title img {height:2.3rem;}
+  .tm-title img {height:4.6rem;}
   .tm-title small {font-size:0.8rem; font-weight:400; opacity:0.55;}
   .tm-stats {display:flex; flex-wrap:wrap; gap:6px 10px; align-items:center; margin:0; font-size:0.9rem;}
   .tm-stats span {padding:3px 10px; border-radius:999px; background:rgba(128,128,128,0.16); white-space:nowrap;}
