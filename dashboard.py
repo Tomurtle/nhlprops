@@ -37,7 +37,7 @@ BASE_URL = "https://cash.api.prophetx.co/partner"
 ODDS_BASE = "https://api.the-odds-api.com/v4"
 NHL_WEB = "https://api-web.nhle.com/v1"
 NHL_STATS = "https://api.nhle.com/stats/rest/en"
-APP_VERSION = "v1.0"
+APP_VERSION = "v1.0.1"
 MST = ZoneInfo("America/Denver")
 EASTERN = ZoneInfo("America/New_York")
 
@@ -568,7 +568,15 @@ def fetch_book_props(notes):
                     if link:
                         slot[side + "_link"] = link
     if failed:
-        notes.append(f"Sportsbook lines failed to load for {failed} game(s). Refresh to retry.")
+        try:
+            out_of_credits = float(left) < len(ODDS_MARKETS)
+        except (TypeError, ValueError):
+            out_of_credits = False
+        if out_of_credits:
+            notes.append(f"The Odds API key is out of credits ({left} left), so there are no sportsbook lines and no picks. "
+                         "Put a key with credits in the app's ODDS_API_KEY secret. Refreshing won't help.")
+        else:
+            notes.append(f"Sportsbook lines failed to load for {failed} game(s). Refresh to retry.")
     return book_games, props, (left, used)
 
 # -------------------------------- NHL stats --------------------------------
