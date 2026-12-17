@@ -37,7 +37,7 @@ BASE_URL = "https://cash.api.prophetx.co/partner"
 ODDS_BASE = "https://api.the-odds-api.com/v4"
 NHL_WEB = "https://api-web.nhle.com/v1"
 NHL_STATS = "https://api.nhle.com/stats/rest/en"
-APP_VERSION = "v1.0.1"
+APP_VERSION = "v1.1"
 MST = ZoneInfo("America/Denver")
 EASTERN = ZoneInfo("America/New_York")
 
@@ -1166,7 +1166,7 @@ def render_parlay_tab(pool, unique_only, same_game=False, tab_prefix="par"):
         st.caption(
             f"{num_legs}-leg parlays for {BOOK_LABEL if len(BRO_BOOKS) == 1 else 'the sportsbooks'}, ranked by the chance they win. One leg per player, "
             f"each priced no worse than {st.session_state.get('parlay_edge', DEFAULTS['parlay_edge']):g}% against fair. Skips ⚠️ picks. "
-            "**Pays** is the legs' prices multiplied together. Tick ✅ once you've placed one."
+            "**Pays** is the legs' prices multiplied together. Tick ✅ once you've placed one. The legs of any parlay are listed under the table."
         )
         if any(p["same_game"] for p in parlays):
             st.caption("🔁 marks a parlay with two or more players from the same game. The book prices those its own way, "
@@ -1185,19 +1185,22 @@ def render_parlay_tab(pool, unique_only, same_game=False, tab_prefix="par"):
     keys, rows = [p["key"] for p in parlays], []
     adopt_saved_marks(keys)
     locked = st.session_state["locked_keys"]
-    for p in parlays:
+    wide = num_legs <= 3       # short parlays fit across the row; longer ones are listed underneath instead
+    for n, p in enumerate(parlays, 1):
         row = {
-            "✅": p["key"] in locked, "Book": p["venue"] + (" 🔁" if p["same_game"] else ""), "Hit chance %": p["hit_pct"], "Est. edge %": p["ev_pct"],
+            "✅": p["key"] in locked, "#": n, "Book": p["venue"] + (" 🔁" if p["same_game"] else ""), "Hit chance %": p["hit_pct"], "Est. edge %": p["ev_pct"],
             "Odds": int(p["odds"]), "Pays (x)": p["mult"], "Score": p["comp_conf"], "Tier": p["tier"],
         }
         tips = [parse_tipoff(l["TipUTC"]) for l in p["legs"]]
         row["First start"] = min(t for t in tips if t).replace(tzinfo=None) if any(tips) else None
-        for i, l in enumerate(p["legs"], 1):
-            row[f"Leg {i}"] = f"[{l['Market']}] {l['Recommended Play']} — {l['Game']}"
+        if wide:
+            for i, l in enumerate(p["legs"], 1):
+                row[f"Leg {i}"] = f"[{l['Market']}] {l['Recommended Play']} — {l['Game']}"
         rows.append(row)
     view = pd.DataFrame(rows)
     cfg = {
         "✅": st.column_config.CheckboxColumn("✅", help="Tick when you've placed it", width=46),
+        "#": st.column_config.NumberColumn("#", format="%d", width=40, help="Parlay number: pick it in the box below the table to see its legs"),
         "Book": st.column_config.TextColumn("Book", width=fit_width(view["Book"], "Book")),
         "Est. edge %": st.column_config.NumberColumn("Est. edge", format="%+.1f%%", width=fit_width(view["Est. edge %"], "Est. edge", 2), help="Expected profit per $100 staked"),
         "Hit chance %": st.column_config.NumberColumn("Hit chance", format="%.1f%%", width=fit_width(view["Hit chance %"], "Hit chance", 1)),
@@ -1207,12 +1210,35 @@ def render_parlay_tab(pool, unique_only, same_game=False, tab_prefix="par"):
         "Tier": st.column_config.TextColumn("Tier", width=fit_width(view["Tier"], "Tier")),
         "First start": st.column_config.DatetimeColumn("First start", format="ddd h:mm a", width=fit_width(["Wed 12:00 pm"], "First start")),
     }
-    cfg.update({f"Leg {i}": st.column_config.TextColumn(f"Leg {i}", width=fit_width(view[f"Leg {i}"], f"Leg {i}")) for i in range(1, num_legs + 1)})
+    if wide:
+        cfg.update({f"Leg {i}": st.column_config.TextColumn(f"Leg {i}", width=fit_width(view[f"Leg {i}"], f"Leg {i}")) for i in range(1, num_legs + 1)})
     edited = st.data_editor(
         view, key=f"tbl_{tab_prefix}_{num_legs}_{style}_{sog_only}_{st.session_state.get('tbl_nonce', 0)}", hide_index=True, use_container_width=True,
         height=table_height(len(view)), column_config=cfg, disabled=[c for c in view.columns if c != "✅"],
     )
     sync_ticks(keys, edited["✅"])
+    # The legs of one parlay, stacked one per row, so a long parlay reads top to bottom with no sideways scrolling.
+    labels = [f"#{n}: hits about {p['hit_pct']:.1f}%, pays {p['mult']:.2f}x" + (" 🔁" if p["same_game"] else "") for n, p in enumerate(parlays, 1)]
+    pick = st.selectbox("Show the legs of parlay", range(len(parlays)), format_func=lambda i: labels[i],
+                        key=f"legs_of_{tab_prefix}_{num_legs}_{style}_{sog_only}")
+    chosen = parlays[min(int(pick or 0), len(parlays) - 1)]
+    leg_rows = []
+    for i, l in enumerate(chosen["legs"], 1):
+        t = parse_tipoff(l["TipUTC"])
+        leg_rows.append({"Leg": i, "Pick": f"[{l['Market']}] {l['Recommended Play']}", "Game": l["Game"],
+                         "Starts": t.replace(tzinfo=None) if t else None, "Fair chance %": l["Fair %"], "Edge %": l["Est. EV %"]})
+    legs_view = pd.DataFrame(leg_rows)
+    st.dataframe(
+        legs_view, hide_index=True, use_container_width=True, height=table_height(len(legs_view)),
+        column_config={
+            "Leg": st.column_config.NumberColumn("Leg", format="%d", width=46),
+            "Pick": st.column_config.TextColumn("Pick", width=fit_width(legs_view["Pick"], "Pick")),
+            "Game": st.column_config.TextColumn("Game", width=fit_width(legs_view["Game"], "Game")),
+            "Starts": st.column_config.DatetimeColumn("Starts", format="ddd h:mm a", width=fit_width(["Wed 12:00 pm"], "Starts")),
+            "Fair chance %": st.column_config.NumberColumn("Fair chance", format="%.1f%%", help="The chance this leg wins"),
+            "Edge %": st.column_config.NumberColumn("Edge", format="%+.1f%%", help="How this leg's price compares with fair"),
+        },
+    )
 
 # ------------------------------ Order execution ------------------------------
 def pick_key(r):
