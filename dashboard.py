@@ -37,7 +37,7 @@ BASE_URL = "https://cash.api.prophetx.co/partner"
 ODDS_BASE = "https://api.the-odds-api.com/v4"
 NHL_WEB = "https://api-web.nhle.com/v1"
 NHL_STATS = "https://api.nhle.com/stats/rest/en"
-APP_VERSION = "v1.1.1"
+APP_VERSION = "v1.1.2"
 MST = ZoneInfo("America/Denver")
 EASTERN = ZoneInfo("America/New_York")
 
@@ -1471,6 +1471,29 @@ def _gh_api_headers(filename="history.csv"):
     url = f"https://api.github.com/repos/{user}/{repo}/contents/{filename}"
     return url, {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
 
+def github_save_problem():
+    """Plain-English reason the record files can't be saved to GitHub, or "" when the setup looks right.
+    Names the secret that is missing or wrong; never shows a value."""
+    missing = [k for k in ("GITHUB_TOKEN", "GITHUB_USER") if not str(get_secret(k) or "").strip()]
+    if missing:
+        return ("The record can't be saved, so Strategy Results stays empty: " + " and ".join(missing)
+                + " missing from the app's secrets (Streamlit > Settings > Secrets).")
+    user, repo = str(get_secret("GITHUB_USER")).strip(), str(get_secret("GITHUB_REPO") or "nhlprops").strip()
+    try:
+        r = requests.get(f"https://api.github.com/repos/{user}/{repo}", timeout=12,
+                         headers={"Authorization": f"Bearer {str(get_secret('GITHUB_TOKEN')).strip()}", "Accept": "application/vnd.github+json"})
+    except Exception:
+        return "GitHub couldn't be reached to save the record. It will retry on the next refresh."
+    if r.status_code == 401:
+        return "The record can't be saved: GitHub rejected GITHUB_TOKEN (wrong or expired). Make a new token and put it in the app's secrets."
+    if r.status_code in (403, 404):
+        return (f"The record can't be saved: GITHUB_TOKEN can't see the repo {user}/{repo}. Either the token wasn't given access to "
+                "this repo, or GITHUB_USER / GITHUB_REPO in the app's secrets is misspelled.")
+    if r.status_code == 200 and not ((r.json() or {}).get("permissions") or {}).get("push", False):
+        return (f"The record can't be saved: GITHUB_TOKEN can read {user}/{repo} but not write to it. "
+                "Give the token 'Contents: Read and write' on this repo.")
+    return ""
+
 def load_csv_github(filename, normalise):
     """Returns (df, sha, writable). `writable` is False whenever the GitHub copy
     could not be read, so a stale local copy can never be pushed over it."""
@@ -1871,7 +1894,10 @@ def sync_everything(cands):
                         lambda d: _apply_history_updates(d, cands, official_df, all_df, boxes, now_mst), pre_hist)
     parl, m2 = sync_csv("parlays.csv", _normalise_parlays,
                         lambda d: _update_parlays(d, pool, boxes, now_mst), pre_parl)
-    return hist, parl, " ".join(m for m in (m1, m2) if m)
+    # Check the GitHub setup every time, not only when there is something to save, so a broken
+    # setup is flagged the morning after as well. The reason names which secret to fix.
+    problem = github_save_problem() or " ".join(m for m in (m1, m2) if m)
+    return hist, parl, problem
 
 def orders_to_frame(orders, hist, games):
     """Turn ProphetX orders into the table the performance page draws from.
